@@ -29,6 +29,37 @@ impl<const N: usize> QuiescentBank<N> {
     }
 }
 
+/// A borrowed receipt permits dynamically sized cohorts without copying
+/// counter arrays or reserving one giant stack allocation for all receipts.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ActorSnapshotRef<'a, const N: usize> {
+    pub incarnation: u64,
+    pub map: &'a Digest,
+    pub session: &'a Digest,
+    pub status: Snapshot,
+    pub hits: &'a [u32; N],
+}
+
+impl<const N: usize> ActorSnapshot<N> {
+    pub fn as_ref(&self) -> ActorSnapshotRef<'_, N> {
+        ActorSnapshotRef { incarnation: self.incarnation, map: &self.map,
+            session: &self.session, status: self.status, hits: &self.hits }
+    }
+}
+
+impl<const N: usize> QuiescentBank<N> {
+    /// Caller-owned storage avoids materializing a second counter array on
+    /// the stack. Pending admission leaves the supplied output untouched.
+    pub fn actor_snapshot_into<'a>(&self, incarnation: u64, map: &'a Digest,
+        session: &'a Digest, hits: &'a mut [u32; N]) -> Option<ActorSnapshotRef<'a, N>>
+    {
+        if incarnation == 0 || N == 0 { return None; }
+        let status = self.try_snapshot(hits);
+        if status == Snapshot::Pending { return None; }
+        Some(ActorSnapshotRef { incarnation, map, session, status, hits })
+    }
+}
+
 /// Validate a complete roster before modifying output. The scratch array may
 /// change on rejection. Identical receipts are not idempotent within a batch:
 /// duplicate incarnations are rejected rather than double counted.
@@ -39,24 +70,43 @@ pub fn aggregate_actor_snapshots<const N: usize, const M: usize>(
     expected: &[u64; M], receipts: &[ActorSnapshot<N>; M],
     seen: &mut [bool; M], out: &mut [u32; N],
 ) -> Option<Snapshot> {
-    if N == 0 || M == 0 || expected.first() == Some(&0) ||
+    aggregate_impl(map, session, expected, receipts.len(), seen, out, |i| receipts[i].as_ref())
+}
+
+/// Slice-based adapter for actor cohorts whose size is known only at run
+/// time. Uses the exact same validation and aggregation core as the fixed
+/// array entry point; caller owns all storage and scratch.
+pub fn aggregate_actor_snapshot_refs<const N: usize>(
+    map: &Digest, session: &Digest, expected: &[u64],
+    receipts: &[ActorSnapshotRef<'_, N>], seen: &mut [bool], out: &mut [u32; N],
+) -> Option<Snapshot> {
+    aggregate_impl(map, session, expected, receipts.len(), seen, out, |i| receipts[i])
+}
+
+fn aggregate_impl<'a, const N: usize>(
+    map: &Digest, session: &Digest, expected: &[u64], count: usize,
+    seen: &mut [bool], out: &mut [u32; N],
+    receipt_at: impl Fn(usize) -> ActorSnapshotRef<'a, N>,
+) -> Option<Snapshot> {
+    if N == 0 || expected.is_empty() || expected.len() != count ||
+        seen.len() != count || expected.first() == Some(&0) ||
         expected.windows(2).any(|p| p[0] >= p[1]) {
         return None;
     }
     seen.fill(false);
-    for receipt in receipts {
+    for n in 0..count {
+        let receipt = receipt_at(n);
         let i = expected.binary_search(&receipt.incarnation).ok()?;
-        if seen[i] || &receipt.map != map || &receipt.session != session ||
+        if seen[i] || receipt.map != map || receipt.session != session ||
             receipt.status == Snapshot::Pending ||
             (receipt.status == Snapshot::Saturated) != receipt.hits.contains(&u32::MAX) {
             return None;
         }
         seen[i] = true;
     }
-    // Equal roster and receipt cardinalities, with injective membership,
-    // imply every expected incarnation has exactly one receipt.
     out.fill(0);
-    for receipt in receipts {
+    for n in 0..count {
+        let receipt = receipt_at(n);
         for (dst, src) in out.iter_mut().zip(receipt.hits.iter()) {
             *dst = dst.saturating_add(*src);
         }
@@ -99,6 +149,10 @@ mod tests {
                 let perm = order.map(|i| rows[i]);
                 assert_eq!(aggregate_actor_snapshots(&MAP,&SESSION,&expected,&perm,&mut seen,&mut out),Some(status));
                 assert_eq!(out, oracle);
+                let refs = perm.each_ref().map(ActorSnapshot::as_ref);
+                let mut borrowed_out = [17; 2];
+                assert_eq!(aggregate_actor_snapshot_refs(&MAP,&SESSION,&expected,&refs,&mut seen,&mut borrowed_out),Some(status));
+                assert_eq!(borrowed_out, out);
                 cases += 1;
             }
         }
@@ -128,7 +182,15 @@ mod tests {
             }
             assert_eq!(aggregate_actor_snapshots(&MAP,&SESSION,&expected,&rows,&mut seen,&mut out),None);
             assert_eq!(out,[71,83]);
+            let refs = rows.each_ref().map(ActorSnapshot::as_ref);
+            assert_eq!(aggregate_actor_snapshot_refs(&MAP,&SESSION,&expected,&refs,&mut seen,&mut out),None);
+            assert_eq!(out,[71,83]);
         }
+        let good_refs = good.each_ref().map(ActorSnapshot::as_ref);
+        let mut out = [71,83];
+        assert_eq!(aggregate_actor_snapshot_refs(&MAP,&SESSION,&[1,2,3],&good_refs[..2],&mut seen,&mut out),None);
+        assert_eq!(aggregate_actor_snapshot_refs(&MAP,&SESSION,&[1,2,3],&good_refs,&mut seen[..2],&mut out),None);
+        assert_eq!(out,[71,83]);
         let mut out = [9;2];
         assert_eq!(aggregate_actor_snapshots::<2,0>(&MAP,&SESSION,&[],&[],&mut [],&mut out),None);
         assert_eq!(out,[9;2]);
@@ -153,6 +215,13 @@ mod tests {
         assert!(a.actor_snapshot(0,MAP,SESSION).is_none());
         let mut out = [0;2];
         assert_eq!(aggregate_actor_snapshots(&MAP,&SESSION,&[1,2],&[rb,ra],&mut [false;2],&mut out),Some(Snapshot::Complete));
+        assert_eq!(out,[2,2]);
+        let mut storage_a = [91;2];
+        let mut storage_b = [92;2];
+        let ra = a.actor_snapshot_into(1,&MAP,&SESSION,&mut storage_a).unwrap();
+        let rb = b.actor_snapshot_into(2,&MAP,&SESSION,&mut storage_b).unwrap();
+        let refs = [rb,ra];
+        assert_eq!(aggregate_actor_snapshot_refs(&MAP,&SESSION,&[1,2],&refs,&mut [false;2],&mut out),Some(Snapshot::Complete));
         assert_eq!(out,[2,2]);
         assert!(a.admit().is_none() && b.admit().is_none());
     }
