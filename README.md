@@ -1,3 +1,5 @@
+> **AI agent instructions (organization-wide):** Before working on code, issues, or pull requests, read and follow the [organization `AGENTS.md`](https://github.com/atto-lang/.github/blob/main/AGENTS.md).
+
 # AttoCoverage
 
 Compiler-native semantic coverage, execution evidence and release qualification for AttoLang. **Mandatory AttoLang 1.0 release gate G8.** AttoCoverage is the runtime-evidence companion to [AttoIndex](https://github.com/atto-lang/atto-index.rs), the compiler-native static semantic index and local MCP toolchain. Neither gate is certified yet.
@@ -23,39 +25,107 @@ The intended local workspace layout is:
 
 Separate databases have separate snapshots; a join is not an atomic cross-database transaction. Join by exact map ID, compatible static manifest digest and semantic ID, never by line number or guessed name. Missing or mismatched facts are unknown/unmapped, not unreachable. Hit counts do not imply event order or causal paths. Evidence classes (compiler-resolved, possible, observed, proven, unknown) must remain distinct.
 
-## Implementation and usage (draft branches)
+## Current implementation and usage
 
-Main currently contains project documentation. The following commands describe the proposed implementation on the open PR stack, not a released installation:
+The Rust host collector (version 0.1.0), no_std counter runtime, inventory planner, lowered-map verifier, policy qualification, explicit Wasm runner, PR evidence delta, AQL and local MCP/web interfaces are present on `main`. The package is internal (`publish = false`); it is not a qualified AttoLang release. Automatic compiler instrumentation and test orchestration are not supplied by this repository.
 
-- [#1 foundation](https://github.com/atto-lang/atto-coverage.rs/pull/1): host SQLite store, allocation-free no_std counter primitive, exact-map receipts, basic gate, read-only stdio MCP and a draft Node-hosted Wasm runner.
-- [#2 qualification](https://github.com/atto-lang/atto-coverage.rs/pull/2): independently specified test inventory and declared coverage/semantic assertion checks.
-- [#3 compiler contract](https://github.com/atto-lang/atto-coverage.rs/pull/3): pre-optimization inventory, deterministic probe planner, lowered-map verifier and bounded executable reference experiments.
-
-Build and test the implementation branch with `cargo build --workspace` and `cargo test --workspace`. Install the internal `atto-coverage` executable alongside the main CLI (or configure ATTO_COVERAGE_CLI). Create the database directory before importing. Proposed commands:
+Build from this checkout:
 
 ```sh
-atto coverage plan-probes inventory.json
-atto coverage verify-map inventory.json lowered-map.json
-atto coverage import-map .atto/index/runtime.sqlite lowered-map.json
-atto coverage import-run .atto/index/runtime.sqlite run.json
-atto coverage run .atto/index/runtime.sqlite lowered-map.json guest.wasm --test-id TEST_ID
-atto coverage list-maps .atto/index/runtime.sqlite
-atto coverage summary .atto/index/runtime.sqlite MAP_ID
-atto coverage gate .atto/index/runtime.sqlite MAP_ID
-atto coverage qualify .atto/index/runtime.sqlite policy.json
-atto coverage qualify-semantic .atto/index/runtime.sqlite policy.json
-atto coverage mcp .atto/index/runtime.sqlite
+cargo build --workspace --release
+cargo test --workspace
+cargo test --workspace --release
+cargo check -p atto-coverage-runtime --release
+export PATH="$PWD/target/release:$PATH"
 ```
 
-The explicit `run` lane in #1 executes a supported prebuilt Wasm guest using the embedded Node runner; it checks the artifact digest and counter count, rejects unsupported imports, and records traps/panic and saturated counters as nonqualifying evidence. The corresponding draft compiler producer is [atto-source.rs #897](https://github.com/atto-lang/atto-source.rs/pull/897); full typed-IR semantic instrumentation, exact-head execution receipts and cross-backend qualification remain open. Bare `atto coverage` must fail explicitly until automatic compiler/test integration exists. Map import returns the SHA-256 ID of the typed v1 map, retaining site order. Run receipts include immutable run ID, test ID, exact map ID, completion/pass status, loss count, dense counters and optional assertion records. Conflicting reuse, incorrect counter counts, invalid identities and claims of complete saturated/lossy evidence must fail. Only complete passing loss-free runs qualify. Use a fresh database for each qualification session.
+Try the checked-in Wasm fixture from the repository root with Node.js installed (use a fresh evidence database):
 
-An independent policy names the exact map, every expected test and required obligation kinds. Semantic policies additionally bind each required assertion to semantic ID, test ID and contract ID. Missing tests, duplicate receipts, missing obligations, failed/incomplete tests or wrong-site/wrong-test assertions must fail. A successful declared-site or semantic policy gate is not G8 certification: completeness and truth of producer claims require independent evidence.
+```sh
+mkdir -p .atto/index
+DB=.atto/index/fixture-runtime.sqlite
+MAP_ID=$(atto-coverage import-map "$DB" tests/fixtures/full.map.json)
+atto-coverage run "$DB" tests/fixtures/full.map.json tests/fixtures/full.wasm --test-id fixture-full
+atto-coverage summary "$DB" "$MAP_ID"
+atto-coverage gate "$DB" "$MAP_ID"
+```
+
+This exercises the declared-map runner and gate; it does not certify G8 or recompile the fixture. Run only trusted guests in an appropriately isolated, resource-limited environment.
+
+Run the standalone executable from an Atto workspace. The public spelling `atto coverage` requires a compatible main CLI dispatcher. The following commands require actual compiler-produced inventory/map files and test receipts; filenames are illustrative.
+
+```sh
+mkdir -p .atto/index
+DB=.atto/index/runtime.sqlite
+atto-coverage plan-probes inventory.json
+atto-coverage verify-map inventory.json lowered-map.json
+atto-coverage import-map "$DB" lowered-map.json
+atto-coverage import-run "$DB" run.json
+atto-coverage list-maps "$DB"
+atto-coverage summary "$DB" MAP_ID
+atto-coverage gate "$DB" MAP_ID
+atto-coverage qualify "$DB" policy.json
+atto-coverage qualify-semantic "$DB" policy.json
+atto-coverage mcp "$DB"
+```
+
+For a supported prebuilt Wasm guest (requires Node.js):
+
+```sh
+atto-coverage run "$DB" lowered-map.json guest.wasm --test-id TEST_ID
+```
+
+Use `--node PATH` or `ATTO_COVERAGE_NODE` to select Node. The runner checks the artifact digest, verifies the exported counter count, rejects unsupported imports, and records guest traps/panic and saturated counters as nonqualifying evidence. The runner sends the exact hashed bytes to Node and rejects unsuccessful runner processes and invalid counter arrays. It does not generate semantic assertions automatically. Main does not yet guarantee a hard guest deadline or bounded output; worker/deadline and counter-ABI hardening are tracked in draft [#12](https://github.com/atto-lang/atto-coverage.rs/pull/12). Do not import and execute duplicate receipts for the same expected test in one qualification session. Bare `atto-coverage` fails explicitly until automatic instrumented build/test integration exists.
+
+### Guest counter runtime
+
+The separate `atto-coverage-runtime` crate uses `no_std` and fixed-size `Bank<N>` storage, compile-time probe indices and caller-owned export buffers. It requires 32-bit atomics; writers must quiesce before export. Saturation is a conservative loss sentinel, and relaxed atomics do not establish event ordering. Allocation-free counter storage is not by itself a proof of bounded progress, compiler instrumentation correctness or disabled/enabled artifact equivalence.
+
+### Evidence model and gates
+
+A v1 map binds ordered semantic sites to declared source tree, compiler/configuration/artifact SHA-256 digests, backend and target, and optionally the AttoIndex static manifest digest. Map import returns the SHA-256 of the typed map serialization, preserving site order. Run receipts include immutable run ID, test ID, exact map ID, completion/pass status, loss count, dense counters and optional assertions. Identical reimports are idempotent; conflicting IDs, wrong counter counts and contradictory complete/lossy evidence are rejected. Only complete, passing, loss-free runs supply eligible hits.
+
+| Command | What it checks |
+| --- | --- |
+| `verify-map` | Independently supplied inventory matches the declared lowered map and dense probe plan |
+| `gate` | Nonempty declared map is fully hit, with runs present and no failed/incomplete runs |
+| `qualify` | Exact expected test inventory, required obligation kinds and declared-site coverage |
+| `qualify-semantic` | Policy gate plus required critical-site assertion contracts tied to exact test and semantic ID |
+
+A policy v1 supplies `version`, `map_id`, `expected_tests`, `required_kinds` and optional `required_assertions` entries containing `semantic_id`, `test_id` and `contract_id`. Missing, unexpected, duplicate or failing test receipts fail qualification; use a fresh evidence database for retries. Critical error, cleanup, ownership, cancellation, actor and resource sites require explicit assertions for semantic qualification. All of these are structural evidence checks, not proof of actual behavior. The reports explicitly retain `g8_certified: false`.
+
+### PR coverage evidence
+
+```sh
+atto-coverage pr delta "$DB" BASE_MAP HEAD_MAP BASE_TREE HEAD_TREE BASE_MANIFEST HEAD_MANIFEST
+```
+
+The read-only comparison checks supplied exact map/tree/manifest identities and reports changed-site observations. It does not authenticate GitHub refs, execute tests, establish test-inventory equivalence, or authorize merges.
 
 ### Local MCP
 
-Configure an MCP client with command `atto` and arguments `["coverage","mcp","/absolute/path/to/runtime.sqlite"]`. The draft supports newline-delimited JSON-RPC, initialization and read-only typed tools: `list_coverage_maps`, `coverage_summary`, `find_uncovered_sites`, `find_tests_covering`. Paginate by map ID, ordinal or test ID. No network listener or arbitrary SQL in MCP.
+Configure a local MCP client against an existing database:
 
-The optional static manifest digest is SHA-256 over compact UTF-8 JSON of the declared configuration and unit ID/fingerprint pairs sorted in binary UTF-8 order. It must be emitted by the same compiler invocation as static facts. The current AttoIndex integration is provisional: confirm compatible manifest profiles and exact site-key mappings across both schemas. The coverage collector exposes versioned read views `cov_index_maps_v1`, `cov_index_sites_v1` and `cov_eligible_hits`.
+```json
+{"mcpServers":{"atto-coverage":{"command":"atto-coverage","args":["mcp","/absolute/path/to/runtime.sqlite"]}}}
+```
+
+The server supports newline-delimited JSON-RPC over stdio (initialize, then notifications/initialized) and read-only typed tools: `list_coverage_maps`, `coverage_summary`, `find_uncovered_sites`, `find_tests_covering`, `execute_aql` and `atto_query`. Paginate by map ID, ordinal or test ID. MCP does not accept arbitrary SQL or mutate the database.
+
+### AQL and local web console (preview)
+
+```sh
+atto-coverage aql "$DB" 'call list_coverage_maps'
+atto-coverage query "$DB" 'FROM coverage.maps LIMIT 30'
+export ATTO_WEB_TOKEN="$(openssl rand -hex 32)"
+atto-coverage serve --db "$DB" --port 7401
+```
+
+Open http://127.0.0.1:7401/ and supply the token. The web preview is loopback-only, with bounded typed queries and Host/Origin/bearer-token checks. It is separate from stdio MCP and is not an HTTP MCP endpoint. Keep the token private; do not expose the preview remotely. Typed AQL v0 uses a `call NAME` line followed by optional `KEY = JSON_SCALAR` lines; the web/preview grammar uses `FROM` queries instead. Real SQLite transport parity and cooperative query-budget qualification remain under review in [#11](https://github.com/atto-lang/atto-coverage.rs/pull/11) and [#10](https://github.com/atto-lang/atto-coverage.rs/pull/10).
+
+### AttoIndex integration
+
+The optional static manifest digest is SHA-256 over compact UTF-8 JSON of the declared configuration and unit ID/fingerprint pairs sorted in binary UTF-8 order. It must be emitted by the same compiler invocation as static facts. AttoIndex exposes typed map and gap queries for compatible facts-v1 manifests; incompatible or missing manifest bindings cannot be treated as valid joins. Independently verify compiler emission and semantic key mappings. The coverage collector exposes versioned read views `cov_index_maps_v1`, `cov_index_sites_v1` and `cov_eligible_hits`.
 
 ## Release acceptance
 
@@ -71,13 +141,13 @@ The optional static manifest digest is SHA-256 over compact UTF-8 JSON of the de
 | Evidence integrity | Exact build/test identities, trusted CI provenance, atomic import and rejection of stale/lossy evidence |
 | MCP and offline | Real local clients query compiler-generated data without internet |
 
-Reported branch evidence includes bounded native LLVM and Wasm reference experiments (64 executions each at O0/O2) and five detected negative mutations. These are reference programs, not Atto backend instrumentation or general proofs. Rust exact-head execution and full Tier 1 qualification remain outstanding. A zero-step/no-runner CI job is NOT_EXECUTED; use only authorized private exact-tree carriers with verified blobs and genuine executed steps. No source or secrets may be exported without authorization.
+The compiler contract documents bounded native LLVM and Wasm reference experiments (64 executions each at O0/O2) and five detected negative mutations. These are historical reference-program results, not fresh exact-head CI, real Atto backend instrumentation or general proofs. Source tests cover policy failures, receipt integrity and the web trust boundary; their presence does not establish current execution. Full Tier 1 qualification remains outstanding. A queued or zero-step/no-runner CI job is NOT_EXECUTED; a skipped Node-dependent test is not an execution receipt. Consult [Actions](https://github.com/atto-lang/atto-coverage.rs/actions) for exact-revision results; use only authorized private exact-tree carriers with verified blobs and genuine executed steps. No source or secrets may be exported without authorization.
 
 ## P0 joint AttoIndex / AttoCoverage roadmap
 
 | Priority | Engineering task | Acceptance |
 | --- | --- | --- |
-| P0 | Consolidate AttoIndex #1, #2, #5, #6 | One canonical store/protocol; preserve dependency integrity, no-op semantics, bounded slices, coverage joins and evidence labels |
+| P0 | Qualify the canonical AttoIndex store | Preserve dependency integrity, no-op semantics, bounded slices, coverage joins and evidence labels |
 | P0 | Exact-head Rust and Java tests | Executed required tests with source/tree/toolchain receipts; report failures and baseline separately |
 | P0 | Canonical cross-backend JSONL | Versioned compiler-native facts and independently executed differential fixtures |
 | P0 | Dependency manifests and reverse invalidation | Complete transitive dependencies; incremental equals clean; stale dependents cannot be reused |
@@ -90,15 +160,16 @@ Reported branch evidence includes bounded native LLVM and Wasm reference experim
 
 AttoIndex has its own ten mandatory acceptance criteria: incremental correctness, incremental efficiency, compiler-native intelligence, cross-backend parity, MCP interoperability, crash safety, freshness, runtime independence, evidence integrity and offline operation. Its qualification does not replace G8, nor does coverage qualify the static index. Both are release blockers. Full AOT, actor isolation, memory safety and ownership remain non-negotiable.
 
-See the implementation branch documentation for detailed contracts and tests; this README is a roadmap and status statement, not a claim that the draft functionality is merged or released.
+## Further documentation
 
-## Runner and qualification integration
-The explicit Wasm runner consumes the exact hashed guest bytes through stdin, rejects nonzero child exits and malformed/sparse counters, decodes signed i32 globals as u32, and emits no semantic assertions automatically. The optional local AQL preview and server from this branch remain distinct from the read-only MCP query surface; they require their own security and offline tests.
+- [Foundation usage](docs/foundation-usage.md): v1 map/run and collector contracts (historical initial interface).
+- [Compiler instrumentation](docs/compiler-instrumentation.md): pre-optimization obligations, independently derived lowered maps, reference experiments and proof models.
+- [Architecture](docs/architecture.md): host/guest separation and static/runtime evidence joins.
+- [Backend parity](docs/backend-parity.md): target-specific AOT and coverage requirements, with producer pilot status.
+- [AQL v0](docs/AQL_V0.md): typed-call grammar.
+- [PR snapshot v1](docs/PR_SNAPSHOT_V1.md): local reference identity and candidate evidence boundaries.
+- [AttoIndex](https://github.com/atto-lang/atto-index.rs): static facts, semantic queries and PR snapshots.
 
-## Branch-specific usage
-See [foundation usage](docs/foundation-usage.md) for the original command and manifest reference. Commands supplied by later stacked PRs are not available on this foundation branch alone.
-
-## Compiler contract stack
-See [compiler instrumentation](docs/compiler-instrumentation.md) for deterministic inventory planning, independently emitted lowered maps, reference native/Wasm execution and proof models. This branch preserves the optional exact static manifest digest through the inventory/map contract, and includes the qualification branch's runner, AQL preview and local server. No compiler release certification.
+The current README describes the source on main, not verified release binaries. Older foundation/branch-specific documents may describe a narrower historical interface. MC/DC, independently checked unreachable certificates, deterministic fault injection across real backends, full typed-IR instrumentation, artifact equivalence and authenticated exact-head Tier 1 evidence remain release work. A hit is never proof of correctness; the G8 release gate remains mandatory and uncertified.
 
 Typed AQL operations install a temporary SQLite progress hook (2,000 callbacks at 1,000 VM instructions, or a two-second elapsed-time check) and clear it on success/error/unwind. Read-only database busy timeout is 250 ms. These are cooperative SQLite limits, not a hard process-wide deadline or memory ceiling; direct non-AQL MCP tools, graph materialization and OS scheduling remain outside this guarantee.
