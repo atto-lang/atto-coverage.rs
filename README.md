@@ -42,6 +42,22 @@ using the last ordinal as after; tests using the last test ID as after.
 See [architecture](docs/architecture.md) for compiler/AttoIndex contracts
 and remaining release blockers.
 
+## AttoIndex integration (v1)
+
+Emit optional `build.static_manifest_sha256` from the same compiler invocation
+as the static facts. It is the SHA-256 of compact UTF-8 JSON
+`{"config":"...","units":[["unit-id","fingerprint"],...]}`, with units sorted
+by ID using binary UTF-8 order. No generation, whitespace or trailing newline.
+The coverage map ID includes the binding. Missing bindings remain usable for
+standalone coverage but cannot be joined to static evidence. The digest binds
+the declared compiler manifest, not independently verified source bytes.
+
+The collector exposes versioned read views `cov_index_maps_v1`,
+`cov_index_sites_v1` and `cov_eligible_hits`. Open runtime.sqlite read-only;
+match exact map ID and manifest digest, then semantic ID. Treat missing static
+nodes as unmapped, not as unreachable. Never infer chronology from hits.
+Reopen old v1 databases with the writer to install these additive views.
+
 ## Strict test-inventory gate
 
     atto coverage qualify .atto/index/runtime.sqlite policy.json

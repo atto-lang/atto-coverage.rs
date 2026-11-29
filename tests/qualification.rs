@@ -8,7 +8,7 @@ fn fixture() -> (Store, QualificationPolicy) {
         version: 1,
         build: Build {
             source_tree: "tree".into(), artifact_sha256: "a".repeat(64),
-            compiler_sha256: "b".repeat(64), config_sha256: "c".repeat(64),
+            compiler_sha256: "b".repeat(64), config_sha256: "c".repeat(64), static_manifest_sha256: None,
             backend: "llvm".into(), target: "linux".into(),
         },
         sites: ["region", "error", "cleanup"].iter().enumerate().map(|(i,k)| Site {
