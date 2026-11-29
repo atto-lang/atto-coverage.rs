@@ -24,7 +24,7 @@ fn run() -> Result<()> {
         return Err("atto coverage: automatic instrumented build/test workflow is not implemented yet; use atto coverage --help for evidence commands".into());
     }
     if a.len()==1 && matches!(a[0].as_str(),"--help"|"-h"|"help") {
-        println!("atto coverage\n  import-map DB MAP_JSON\n  import-run DB RUN_JSON\n  list-maps DB\n  summary DB MAP_ID\n  gate DB MAP_ID\n  qualify DB POLICY_JSON\n  qualify-semantic DB POLICY_JSON\n  plan-probes INVENTORY_JSON\n  verify-map INVENTORY_JSON MAP_JSON\n  aql DB QUERY\n  pr prioritize DB REQUEST_JSON\n  pr delta DB BASE_MAP HEAD_MAP BASE_TREE HEAD_TREE BASE_MANIFEST HEAD_MANIFEST\n  mcp DB\n  run DB MAP_JSON GUEST.wasm [--test-id ID] [--node PATH]\n  serve [--db PATH] [--port PORT]\n  query DB AQL\nAutomatic build/test workflow pending compiler integration.");
+        println!("atto coverage\n  import-map DB MAP_JSON\n  import-run DB RUN_JSON\n  list-maps DB\n  summary DB MAP_ID\n  gate DB MAP_ID\n  qualify DB POLICY_JSON\n  qualify-semantic DB POLICY_JSON\n  plan-probes INVENTORY_JSON\n  verify-map INVENTORY_JSON MAP_JSON\n  aql DB QUERY\n  pr prioritize DB REQUEST_JSON\n  pr delta DB BASE_MAP HEAD_MAP BASE_TREE HEAD_TREE BASE_MANIFEST HEAD_MANIFEST\n  mcp DB\n  run DB MAP_JSON GUEST.wasm [--test-id ID] [--node PATH]\n  serve [--db PATH] [--port PORT]\n  query DB AQL\n  localize DB MAP_ID [ochiai|tarantula|dstar]\nAutomatic build/test workflow pending compiler integration.");
         return Ok(());
     }
     let cmd=arg(&a,0)?;
@@ -79,6 +79,7 @@ fn run() -> Result<()> {
         ("import-run",3) => Store::open(db)?.import_run(&load::<Run>(arg(&a,2)?)?)?,
         ("list-maps",2) => println!("{}", json!(Store::read_only(db)?.list_maps("",100)?)),
         ("summary",3) => println!("{}", Store::read_only(db)?.summary(arg(&a,2)?)?),
+        ("localize",3|4) => println!("{}", Store::read_only(db)?.fault_localization(arg(&a,2)?, atto_coverage::localize::Formula::parse(a.get(3).map(String::as_str).unwrap_or("ochiai"))?, 100)?),
         ("gate",3) => {
             let v=Store::read_only(db)?.summary(arg(&a,2)?)?;
             println!("{v}");
@@ -120,6 +121,7 @@ fn tools() -> Value {
         {"name":"coverage_summary","description":"Coverage of declared sites for one exact map; not a proof","inputSchema":{"type":"object","properties":{"map_id":map},"required":["map_id"],"additionalProperties":false}},
         {"name":"find_uncovered_sites","description":"Uncovered declared sites, paginated by ordinal","inputSchema":{"type":"object","properties":{"map_id":map,"after":{"type":"integer","minimum":-1},"limit":{"type":"integer","minimum":1,"maximum":1000}},"required":["map_id"],"additionalProperties":false}},
         {"name":"find_tests_covering","description":"Passing complete tests covering a semantic site; paginate by test ID","inputSchema":{"type":"object","properties":{"map_id":map,"semantic_id":{"type":"string"},"after":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":1000}},"required":["map_id","semantic_id"],"additionalProperties":false}}
+,{"name":"fault_localization","description":"Rank sites and functions of one exact map by suspiciousness (Ochiai, Tarantula or DStar) from complete passing and failing runs. Evidence class INFERRED: ranks where to look, not causation.","inputSchema":{"type":"object","properties":{"map_id":map,"formula":{"type":"string","enum":["ochiai","tarantula","dstar"]},"limit":{"type":"integer","minimum":1,"maximum":1000}},"required":["map_id"],"additionalProperties":false}}
     ])
 }
 /// MCP/CLI dispatch: the shared library service, plus the binary-local AQL

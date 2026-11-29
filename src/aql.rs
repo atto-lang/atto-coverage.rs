@@ -20,6 +20,7 @@ fn fields(service: Service, name: &str) -> Option<&'static [Field]> {
         (Service::Coverage, "coverage_summary") => &[("map_id", Digest, true)],
         (Service::Coverage, "find_uncovered_sites") => &[("map_id", Digest, true), ("after", Ordinal, false), ("limit", Limit, false)],
         (Service::Coverage, "find_tests_covering") => &[("map_id", Digest, true), ("semantic_id", Text, true), ("after", Cursor, false), ("limit", Limit, false)],
+        (Service::Coverage, "fault_localization") => &[("map_id", Digest, true), ("formula", Text, false), ("limit", Limit, false)],
         (Service::Index, "atto_index_resolve") => &[("target", Text, true), ("limit", Limit, false)],
         (Service::Index, "atto_index_references") => &[("target", Text, true), ("limit", Limit, false)],
         (Service::Index, "atto_index_callers" | "atto_index_callees") => &[("target", Text, true), ("depth", Depth, false), ("limit", Limit, false)],
