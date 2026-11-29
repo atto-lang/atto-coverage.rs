@@ -31,6 +31,7 @@ jobs:
           python3 -O formal/cohort_adapter_model.py
           node formal/actor_retirement_model.mjs
           node formal/coverage_happens_before_model.mjs
+          node formal/receive_lease_coverage_model.mjs
       - name: Native quiescent-bank reference (not guest)
         run: |
           for cxx in g++ clang++; do
