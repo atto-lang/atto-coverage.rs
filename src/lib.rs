@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod qualification;
+pub mod inventory;
 
 use rusqlite::{params, Connection, OptionalExtension, OpenFlags};
 use serde::{Deserialize, Serialize};
