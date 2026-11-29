@@ -20,6 +20,7 @@ fn run() -> Result<()> {
     match (cmd,a.len()) {
         ("import-map",3) => println!("{}", Store::open(db)?.import_map(&load::<Map>(arg(&a,2)?)?)?),
         ("import-run",3) => Store::open(db)?.import_run(&load::<Run>(arg(&a,2)?)?)?,
+        ("list-maps",2) => println!("{}", json!(Store::read_only(db)?.list_maps("",100)?)),
         ("summary",3) => println!("{}", Store::read_only(db)?.summary(arg(&a,2)?)?),
         ("gate",3) => {
             let v=Store::read_only(db)?.summary(arg(&a,2)?)?;
@@ -27,13 +28,14 @@ fn run() -> Result<()> {
             if v["declared_sites_gate"] != true { return Err("declared site coverage gate failed".into()); }
         }
         ("mcp",2) => serve(&Store::read_only(db)?)?,
-        _ => return Err("usage: atto-coverage {import-map|import-run|summary|gate} DB INPUT_OR_MAP_ID; atto-coverage mcp DB".into()),
+        _ => return Err("usage: atto-coverage {import-map|import-run|summary|gate} DB INPUT_OR_MAP_ID; atto-coverage {mcp|list-maps} DB".into()),
     }
     Ok(())
 }
 fn tools() -> Value {
     let map=json!({"type":"string","pattern":"^[a-f0-9]{64}$"});
     json!([
+        {"name":"list_coverage_maps","description":"Discover exact coverage maps, paginated by map ID","inputSchema":{"type":"object","properties":{"after":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":1000}},"additionalProperties":false}},
         {"name":"coverage_summary","description":"Coverage of declared sites for one exact map; not a proof","inputSchema":{"type":"object","properties":{"map_id":map},"required":["map_id"],"additionalProperties":false}},
         {"name":"find_uncovered_sites","description":"Uncovered declared sites, paginated by ordinal","inputSchema":{"type":"object","properties":{"map_id":map,"after":{"type":"integer","minimum":-1},"limit":{"type":"integer","minimum":1,"maximum":1000}},"required":["map_id"],"additionalProperties":false}},
         {"name":"find_tests_covering","description":"Passing complete tests covering a semantic site; paginate by test ID","inputSchema":{"type":"object","properties":{"map_id":map,"semantic_id":{"type":"string"},"after":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":1000}},"required":["map_id","semantic_id"],"additionalProperties":false}}
@@ -43,17 +45,23 @@ fn call(store: &Store, p: &Value) -> Result<Value> {
     let name=p["name"].as_str().ok_or("missing tool name")?;
     let a=p["arguments"].as_object().ok_or("missing arguments")?;
     let allowed: &[&str] = match name {
+        "list_coverage_maps" => &["after","limit"],
         "coverage_summary" => &["map_id"],
         "find_uncovered_sites" => &["map_id","after","limit"],
         "find_tests_covering" => &["map_id","semantic_id","after","limit"],
         _ => return Err("unknown tool".into()),
     };
     if a.keys().any(|k| !allowed.contains(&k.as_str())) { return Err("unknown argument".into()); }
-    let map=a.get("map_id").and_then(Value::as_str).ok_or("missing map_id")?;
     let limit=match a.get("limit") {
         None=>100,
         Some(v)=>u32::try_from(v.as_u64().ok_or("invalid limit")?)?,
     };
+    if name=="list_coverage_maps" {
+        return Ok(json!(store.list_maps(match a.get("after") {
+            None=>"", Some(v)=>v.as_str().ok_or("invalid after")?,
+        },limit)?));
+    }
+    let map=a.get("map_id").and_then(Value::as_str).ok_or("missing map_id")?;
     match name {
         "coverage_summary" => store.summary(map),
         "find_uncovered_sites" => Ok(json!(store.uncovered(map,match a.get("after") {

@@ -155,16 +155,28 @@ impl Store {
         if !exists { return deny("unknown map ID"); }
         Ok(())
     }
+    pub fn list_maps(&self, after: &str, limit: u32) -> Result<Vec<serde_json::Value>> {
+        if (!after.is_empty() && !sha256(after)) || !(1..=1000).contains(&limit) { return deny("invalid pagination"); }
+        let mut stmt=self.conn.prepare("SELECT map_id,backend,target,source_tree,site_count FROM cov_maps WHERE map_id>?1 ORDER BY map_id LIMIT ?2")?;
+        let rows=stmt.query_map(params![after,limit], |r| Ok(serde_json::json!({
+            "map_id":r.get::<_,String>(0)?,"backend":r.get::<_,String>(1)?,"target":r.get::<_,String>(2)?,
+            "source_tree":r.get::<_,String>(3)?,"site_count":r.get::<_,i64>(4)?
+        })))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
     pub fn summary(&self, map: &str) -> Result<serde_json::Value> {
         self.check_map(map)?;
-        let (total,covered): (i64,i64) = self.conn.query_row(
+        let tx=self.conn.unchecked_transaction()?;
+        let (total,covered): (i64,i64) = tx.query_row(
             "SELECT COUNT(*),COALESCE(SUM(CASE WHEN EXISTS(SELECT 1 FROM cov_eligible_hits h WHERE h.map_id=s.map_id AND h.ordinal=s.ordinal) THEN 1 ELSE 0 END),0) FROM cov_sites s WHERE s.map_id=?1",
             [map], |r| Ok((r.get(0)?,r.get(1)?)))?;
-        let (runs,bad): (i64,i64) = self.conn.query_row(
+        let (runs,bad): (i64,i64) = tx.query_row(
             "SELECT COUNT(*),COALESCE(SUM(CASE WHEN complete=0 OR passed=0 THEN 1 ELSE 0 END),0) FROM cov_runs WHERE map_id=?1",
             [map], |r| Ok((r.get(0)?,r.get(1)?)))?;
-        let mut stmt = self.conn.prepare("SELECT s.kind,COUNT(*),SUM(CASE WHEN EXISTS(SELECT 1 FROM cov_eligible_hits h WHERE h.map_id=s.map_id AND h.ordinal=s.ordinal) THEN 1 ELSE 0 END) FROM cov_sites s WHERE s.map_id=?1 GROUP BY s.kind ORDER BY s.kind")?;
+        let mut stmt = tx.prepare("SELECT s.kind,COUNT(*),SUM(CASE WHEN EXISTS(SELECT 1 FROM cov_eligible_hits h WHERE h.map_id=s.map_id AND h.ordinal=s.ordinal) THEN 1 ELSE 0 END) FROM cov_sites s WHERE s.map_id=?1 GROUP BY s.kind ORDER BY s.kind")?;
         let kinds = stmt.query_map([map], |r| Ok(serde_json::json!({"kind":r.get::<_,String>(0)?,"total":r.get::<_,i64>(1)?,"covered":r.get::<_,i64>(2)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        drop(stmt);
+        tx.commit()?;
         Ok(serde_json::json!({"map_id":map,"total":total,"covered":covered,"runs":runs,"failed_or_incomplete_runs":bad,
             "declared_sites_gate": total>0 && total==covered && runs>0 && bad==0,
             "g8_certified":false,"kinds":kinds,"scope":"declared sites only; compiler completeness, receipt authenticity and correctness not established"}))

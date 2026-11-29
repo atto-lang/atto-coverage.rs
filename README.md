@@ -11,6 +11,7 @@ Build: `cargo build --workspace`. Test: `cargo test --workspace`.
 
     atto-coverage import-map .atto/index/runtime.sqlite map.json
     atto-coverage import-run .atto/index/runtime.sqlite run.json
+    atto-coverage list-maps .atto/index/runtime.sqlite
     atto-coverage summary .atto/index/runtime.sqlite MAP_ID
     atto-coverage gate .atto/index/runtime.sqlite MAP_ID
     atto-coverage mcp .atto/index/runtime.sqlite
@@ -28,7 +29,7 @@ runs in that map; it is not G8 certification.
 Configure a local MCP client with command `atto-coverage` and args
 `["mcp", "/absolute/path/to/runtime.sqlite"]`. Protocol 2025-03-26, JSON-RPC
 newline framing; initialize then notifications/initialized. Tools:
-coverage_summary, find_uncovered_sites, find_tests_covering.
+list_coverage_maps, coverage_summary, find_uncovered_sites, find_tests_covering.
 No arbitrary SQL, mutations or network listener. Paginate uncovered results
 using the last ordinal as after; tests using the last test ID as after.
 
