@@ -40,3 +40,20 @@ CREATE VIEW IF NOT EXISTS cov_index_sites_v1 AS
  SELECT s.map_id,s.ordinal,s.semantic_id,s.kind,s.symbol,s.file,s.line,s.column_no,
  EXISTS(SELECT 1 FROM cov_eligible_hits h WHERE h.map_id=s.map_id AND h.ordinal=s.ordinal) AS covered
  FROM cov_sites s;
+
+-- Additive v1 contract evidence. An assertion cannot exist without a hit in
+-- the same exact run/map/site; independent policy names the expected contract.
+CREATE TABLE IF NOT EXISTS cov_assertions(
+ run_id TEXT NOT NULL, map_id TEXT NOT NULL, ordinal INTEGER NOT NULL,
+ contract_id TEXT NOT NULL CHECK(length(contract_id)>0),
+ passed INTEGER NOT NULL CHECK(passed IN (0,1)),
+ PRIMARY KEY(run_id,map_id,ordinal,contract_id),
+ FOREIGN KEY(run_id,map_id,ordinal) REFERENCES cov_hits(run_id,map_id,ordinal)
+);
+CREATE INDEX IF NOT EXISTS cov_assertions_site ON cov_assertions(map_id,ordinal,contract_id,run_id);
+CREATE VIEW IF NOT EXISTS cov_index_assertions_v1 AS
+ SELECT a.map_id,a.ordinal,a.contract_id,h.test_id,h.run_id
+ FROM cov_assertions a JOIN cov_eligible_hits h
+ ON h.map_id=a.map_id AND h.ordinal=a.ordinal AND h.run_id=a.run_id
+ WHERE a.passed=1
+ AND NOT EXISTS(SELECT 1 FROM cov_assertions bad WHERE bad.run_id=a.run_id AND bad.map_id=a.map_id AND bad.passed=0);

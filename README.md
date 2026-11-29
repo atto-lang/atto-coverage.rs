@@ -76,6 +76,20 @@ Use a fresh evidence database for each qualification attempt. This is not a
 proof of compiler map completeness, test assertions or producer authenticity.
 A passing policy gate still reports `g8_certified: false`.
 
+## Semantic assertion gate (draft)
+
+`atto coverage qualify-semantic DB POLICY_JSON` additionally requires every
+declared error, cleanup, ownership, cancellation, actor and resource site
+to have an independently specified contract. Add `required_assertions` to
+the policy as objects with `semantic_id`, `test_id`, `contract_id`.
+A test run can carry `assertions` with `ordinal`, `contract_id`, `passed`.
+An assertion is eligible only if the same exact test/run/site was hit and
+the complete loss-free test passed. Wrong-test and wrong-site assertions
+cannot satisfy a contract. Duplicate or contradictory assertions are denied.
+Legacy `qualify` remains a declared-site/test-inventory gate, not semantic
+verification. The new gate verifies declared assertion evidence, not the
+truth of producer claims, the adequacy of the assertion, or full G8.
+
 ## Compiler producer interface (v1)
 
     atto coverage plan-probes inventory.json
