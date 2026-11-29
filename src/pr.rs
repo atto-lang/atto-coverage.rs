@@ -168,6 +168,14 @@ mod tests {
         let same=analyze(&store.conn,&args).unwrap();
         assert_eq!(same["changes"][0]["observed_hit_loss"],true);
         assert_eq!(same["changes"][0]["same_test_id_set_hit_loss"],true);
+        assert_eq!(same["same_clean_receipt_cohorts"],true);
+        assert_eq!(same["changes"][0]["clean_cohort_hit_loss"],true);
+        let mut failed=receipt("failed_retry",&head,vec![0]); failed.passed=false;
+        store.import_run(&failed).unwrap();
+        let retry=analyze(&store.conn,&args).unwrap();
+        assert_eq!(retry["same_nonempty_eligible_test_id_set"],true);
+        assert_eq!(retry["same_clean_receipt_cohorts"],false);
+        assert_eq!(retry["changes"][0]["clean_cohort_hit_loss"],false);
         let mut extra=receipt("extra",&head,vec![0]); extra.test_id="different".into();
         store.import_run(&extra).unwrap();
         let different=analyze(&store.conn,&args).unwrap();
@@ -175,6 +183,7 @@ mod tests {
         assert_eq!(different["head_only_test_ids"],json!(["different"]));
         assert_eq!(different["changes"][0]["observed_hit_loss"],true);
         assert_eq!(different["changes"][0]["same_test_id_set_hit_loss"],false);
+        assert_eq!(different["same_clean_receipt_cohorts"],false);
         let mut stale=args;stale[3]="9".repeat(40);
         assert!(analyze(&store.conn,&stale).is_err());
     }
