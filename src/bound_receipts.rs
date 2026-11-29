@@ -64,6 +64,14 @@ impl Store {
     /// Separate structural receipt gate, not site/semantic qualification.
     /// Expected inventory must be independently established by the caller.
     pub fn review_bound_receipts(&self,p:&BoundPolicy)->Result<Value>{
+        self.with_query_budget(||{
+            let tx=self.conn.unchecked_transaction()?;
+            let report=Self::review_bound_in_snapshot(&tx,p)?;
+            tx.commit()?;
+            Ok(report)
+        })
+    }
+    pub(crate) fn review_bound_in_snapshot(tx:&rusqlite::Connection,p:&BoundPolicy)->Result<Value>{
         if p.version!=VERSION||!sha256(&p.map_id)||!sha256(&p.inventory_sha256)||!sha256(&p.artifact_sha256)
             ||!matches!(p.source_tree.len(),40|64)||!p.source_tree.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))
             ||p.source_tree.bytes().all(|b|b==b'0')||p.expected_tests.is_empty()||p.expected_tests.len()>4096{
@@ -78,8 +86,6 @@ impl Store {
                 return deny("invalid or duplicate expected test");
             }
         }
-        self.with_query_budget(||{
-            let tx=self.conn.unchecked_transaction()?;
             let payload:String=tx.query_row("SELECT payload FROM cov_maps WHERE map_id=?1",[&p.map_id],|r|r.get(0))?;
             let map:Map=serde_json::from_str(&payload)?;
             if map.id()?!=p.map_id||map.build.source_tree!=p.source_tree||map.build.artifact_sha256!=p.artifact_sha256{
@@ -128,9 +134,7 @@ impl Store {
                 "inventory_sha256":p.inventory_sha256,"artifact_sha256":p.artifact_sha256,"expected_tests_sha256":p.expected_tests_sha256,"tests":tests,
                 "unexpected_tests":unexpected,"declared_inventory_match":all,"g8_certified":false,
                 "merge_eligible":false,"scope":"declared content bindings only; independent inventory completeness, producer authenticity and semantic/site qualification not established"});
-            tx.commit()?;
             Ok(report)
-        })
     }
 }
 
