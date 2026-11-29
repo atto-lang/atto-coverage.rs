@@ -288,3 +288,76 @@ pub mod aql;
 pub mod service;
 
 mod query_budget;
+
+#[cfg(test)]
+mod projection_integrity_tests {
+    use super::*;
+    use crate::qualification::QualificationPolicy;
+
+    fn fixture() -> (Store, Map, QualificationPolicy) {
+        let mut store = Store::open(Path::new(":memory:")).unwrap();
+        let map = Map { version: VERSION,
+            build: Build { source_tree: "tree".into(), artifact_sha256: "a".repeat(64),
+                compiler_sha256: "b".repeat(64), config_sha256: "c".repeat(64),
+                static_manifest_sha256: None, backend: "atto-source.rs".into(), target: "wasm32".into() },
+            sites: (0..2).map(|i| Site { semantic_id: format!("s{i}"), kind: "region".into(),
+                symbol: "f".into(), file: "f.atto".into(), line: i+1, column: 1 }).collect() };
+        let id = store.import_map(&map).unwrap();
+        store.import_run(&Run { version: VERSION, run_id: "r".into(), map_id: id.clone(),
+            test_id: "t".into(), complete: true, passed: true, lost_events: 0,
+            hits: vec![1,1], assertions: vec![] }).unwrap();
+        let policy = QualificationPolicy { version: VERSION, map_id: id,
+            expected_tests: vec!["t".into()], required_kinds: vec!["region".into()],
+            required_assertions: vec![] };
+        (store, map, policy)
+    }
+
+    #[test]
+    fn exact_projection_and_complete_receipts_still_pass() {
+        let (mut store, map, p) = fixture();
+        assert_eq!(store.summary(&p.map_id).unwrap()["declared_sites_gate"], true);
+        assert_eq!(store.qualify(&p).unwrap()["policy_gate"], true);
+        assert_eq!(store.import_map(&map).unwrap(), p.map_id);
+    }
+
+    #[test]
+    fn missing_or_changed_materialized_rows_cannot_shrink_or_relabel_gate() {
+        for sql in [
+            "DELETE FROM cov_hits WHERE ordinal=1; DELETE FROM cov_sites WHERE ordinal=1;",
+            "UPDATE cov_sites SET semantic_id='wrong' WHERE ordinal=1",
+            "UPDATE cov_sites SET file='different.atto' WHERE ordinal=1",
+            "UPDATE cov_sites SET line=99 WHERE ordinal=1",
+            "UPDATE cov_sites SET column_no=99 WHERE ordinal=1",
+            "UPDATE cov_sites SET kind='branch' WHERE ordinal=1",
+            "UPDATE cov_sites SET symbol='other' WHERE ordinal=1",
+            "UPDATE cov_maps SET site_count=1",
+            "UPDATE cov_maps SET target='different'",
+            "UPDATE cov_maps SET backend='different'",
+            "UPDATE cov_maps SET source_tree='different'",
+            "UPDATE cov_maps SET payload='{}'",
+        ] {
+            let (mut store, map, p) = fixture();
+            store.conn.execute_batch(sql).unwrap();
+            assert!(store.summary(&p.map_id).is_err(), "{sql}");
+            assert!(store.qualify(&p).is_err(), "{sql}");
+            assert!(store.import_map(&map).is_err(), "{sql}");
+        }
+    }
+
+    #[test]
+    fn inconsistent_complete_or_passing_receipt_fails_even_with_other_hits() {
+        for sql in [
+            "UPDATE cov_runs SET lost_events='1'",
+            "UPDATE cov_hits SET count=4294967295 WHERE ordinal=1",
+            "INSERT INTO cov_assertions SELECT run_id,map_id,ordinal,'bad',0 FROM cov_hits WHERE ordinal=0",
+        ] {
+            let (mut store, _, p) = fixture();
+            store.import_run(&Run { version: VERSION, run_id: "other".into(), map_id: p.map_id.clone(),
+                test_id: "other".into(), complete: true, passed: true, lost_events: 0,
+                hits: vec![1,1], assertions: vec![] }).unwrap();
+            store.conn.execute_batch(sql).unwrap();
+            assert!(store.summary(&p.map_id).is_err(), "{sql}");
+            assert!(store.qualify(&p).is_err(), "{sql}");
+        }
+    }
+}
