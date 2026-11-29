@@ -86,3 +86,7 @@ jobs:
         run: |
           z3 -smt2 formal/actor_roster.smt2 > /tmp/actor-roster-results
           printf '%s\n' unsat unsat unsat unsat sat sat sat | diff - /tmp/actor-roster-results
+      - name: Prove full-width actor map and session composition
+        run: |
+          z3 -smt2 formal/actor_session.smt2 > /tmp/actor-session-results
+          printf '%s\n' unsat unsat unsat unsat sat sat sat | diff - /tmp/actor-session-results
