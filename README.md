@@ -176,3 +176,5 @@ Typed AQL operations install a temporary SQLite progress hook (2,000 callbacks a
 
 ### Bounded Wasm execution profile (draft)
 The Node 22 runner isolates guest compilation/start/main in a worker with a 10-second deadline, a 1 MiB UTF-8 guest output budget, at most one million dense i64 counter globals in the u32 range and an 18 MiB JSON receipt ceiling. Timeout, excess output, malformed globals, unsupported imports and worker failures produce no eligible receipt. This host-only profile deliberately rejects Number-valued counter globals because integral float values are not type evidence. Guest Wasm linear memory is not bounded by JS worker heap limits; the Node executable is a trusted host tool. OS resource limits and independent test assertions remain separate qualification obligations.
+
+The Rust host additionally supervises the Node child with a 15-second deadline, concurrent bounded pipe drains (18 MiB + newline stdout, 64 KiB stderr), and direct-child termination on error. No shell is invoked. This is not an OS process-tree or linear-memory sandbox; the Node toolchain must be trusted, and arbitrary descendant processes are outside the contract.
