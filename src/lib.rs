@@ -26,6 +26,9 @@ pub struct Build {
     pub artifact_sha256: String,
     pub compiler_sha256: String,
     pub config_sha256: String,
+    /// AttoIndex v1 manifest digest, emitted by the same compilation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub static_manifest_sha256: Option<String>,
     pub backend: String,
     pub target: String,
 }
@@ -53,7 +56,8 @@ impl Map {
         }
         let b = &self.build;
         if !valid_id(&b.source_tree) || !valid_id(&b.backend) || !valid_id(&b.target)
-            || !sha256(&b.artifact_sha256) || !sha256(&b.compiler_sha256) || !sha256(&b.config_sha256) {
+            || !sha256(&b.artifact_sha256) || !sha256(&b.compiler_sha256) || !sha256(&b.config_sha256)
+            || b.static_manifest_sha256.as_deref().is_some_and(|s| !sha256(s)) {
             return deny("invalid build identity");
         }
         let mut ids = HashSet::new();

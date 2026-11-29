@@ -8,7 +8,7 @@ fn stdio_protocol_and_query_boundary() {
         std::process::id(),SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
     let mut db=Store::open(&path).unwrap();
     let id=db.import_map(&Map{version:1,build:Build{source_tree:"tree".into(),
-        artifact_sha256:"a".repeat(64),compiler_sha256:"b".repeat(64),config_sha256:"c".repeat(64),
+        artifact_sha256:"a".repeat(64),compiler_sha256:"b".repeat(64),config_sha256:"c".repeat(64),static_manifest_sha256:None,
         backend:"llvm".into(),target:"linux".into()},sites:vec![Site{semantic_id:"error-1".into(),
         kind:"error".into(),symbol:"f".into(),file:"f.atto".into(),line:1,column:1}]}).unwrap();
     drop(db);

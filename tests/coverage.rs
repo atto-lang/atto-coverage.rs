@@ -3,7 +3,7 @@ use std::path::Path;
 
 fn map() -> Map {
     Map { version:1, build:Build{source_tree:"tree-1".into(),artifact_sha256:"a".repeat(64),
-        compiler_sha256:"b".repeat(64),config_sha256:"c".repeat(64),backend:"llvm".into(),target:"linux".into()},
+        compiler_sha256:"b".repeat(64),config_sha256:"c".repeat(64),static_manifest_sha256:None,backend:"llvm".into(),target:"linux".into()},
         sites: ["region","error"].iter().enumerate().map(|(i,k)| Site{semantic_id:format!("s{i}"),
             kind:k.to_string(),symbol:"f".into(),file:"f.atto".into(),line:i as u32+1,column:1}).collect() }
 }
@@ -63,4 +63,13 @@ fn counter_concurrency() {
         for _ in 0..4 { s.spawn(|| { for _ in 0..1000 { c.hit(); } }); }
     });
     assert_eq!(c.snapshot_after_quiescence(),Some(4000));
+}
+
+#[test]
+fn static_manifest_binding_changes_map_identity_and_validates() {
+    let mut m=map(); let old=m.id().unwrap();
+    m.build.static_manifest_sha256=Some("f".repeat(64));
+    assert_ne!(old,m.id().unwrap());
+    m.build.static_manifest_sha256=Some("bad".into());
+    assert!(m.id().is_err());
 }

@@ -30,3 +30,13 @@ CREATE VIEW IF NOT EXISTS cov_eligible_hits AS
  SELECT h.map_id,h.ordinal,h.count,r.test_id,r.run_id
  FROM cov_hits h JOIN cov_runs r ON r.run_id=h.run_id AND r.map_id=h.map_id
  WHERE r.complete=1 AND r.passed=1 AND r.lost_events='0' AND h.count<4294967295;
+
+-- Public read contract for AttoIndex; map payload contains optional manifest binding.
+CREATE VIEW IF NOT EXISTS cov_index_maps_v1 AS
+ SELECT map_id,backend,target,source_tree,site_count,
+ json_extract(payload,'$.build.static_manifest_sha256') AS static_manifest_sha256
+ FROM cov_maps;
+CREATE VIEW IF NOT EXISTS cov_index_sites_v1 AS
+ SELECT s.map_id,s.ordinal,s.semantic_id,s.kind,s.symbol,s.file,s.line,s.column_no,
+ EXISTS(SELECT 1 FROM cov_eligible_hits h WHERE h.map_id=s.map_id AND h.ordinal=s.ordinal) AS covered
+ FROM cov_sites s;
