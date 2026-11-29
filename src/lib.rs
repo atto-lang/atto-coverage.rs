@@ -4,6 +4,7 @@ pub mod qualification;
 pub mod inventory;
 pub mod exec;
 pub mod pr;
+pub mod localize;
 pub mod bound_receipts;
 pub mod closed_contract;
 
