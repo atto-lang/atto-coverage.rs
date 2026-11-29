@@ -1,0 +1,153 @@
+//! Host-side, content-bound run receipts. Not producer authentication.
+use crate::{deny,sha256,valid_id,Map,Result,Run,Store,VERSION};
+use serde::{Deserialize,Serialize};
+use serde_json::{json,Value};
+use std::collections::{BTreeMap,BTreeSet};
+
+#[derive(Clone,Debug,Serialize,Deserialize,PartialEq,Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Binding {
+    pub test_sha256:String,
+    pub inventory_sha256:String,
+    pub artifact_sha256:String,
+}
+impl Binding {
+    pub(crate) fn validate(&self)->Result<()> {
+        if [&self.test_sha256,&self.inventory_sha256,&self.artifact_sha256].iter().any(|s|!sha256(s)){
+            return deny("invalid bound receipt digest");
+        }
+        Ok(())
+    }
+}
+#[derive(Clone,Debug,Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BoundRun { pub run:Run,pub binding:Binding }
+
+#[derive(Clone,Debug,Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExpectedTest {pub test_id:String,pub test_sha256:String}
+#[derive(Clone,Debug,Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BoundPolicy {
+    pub version:u32,
+    pub map_id:String,
+    pub source_tree:String,
+    pub inventory_sha256:String,
+    pub artifact_sha256:String,
+    pub expected_tests:Vec<ExpectedTest>,
+}
+impl Store {
+    /// Separate structural receipt gate, not site/semantic qualification.
+    /// Expected inventory must be independently established by the caller.
+    pub fn review_bound_receipts(&self,p:&BoundPolicy)->Result<Value>{
+        if p.version!=VERSION||!sha256(&p.map_id)||!sha256(&p.inventory_sha256)||!sha256(&p.artifact_sha256)
+            ||!matches!(p.source_tree.len(),40|64)||!p.source_tree.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))
+            ||p.source_tree.bytes().all(|b|b==b'0')||p.expected_tests.is_empty()||p.expected_tests.len()>4096{
+            return deny("invalid bound receipt policy");
+        }
+        let mut expected=BTreeMap::new();
+        for t in &p.expected_tests{
+            if !valid_id(&t.test_id)||!sha256(&t.test_sha256)||expected.insert(t.test_id.as_str(),t.test_sha256.as_str()).is_some(){
+                return deny("invalid or duplicate expected test");
+            }
+        }
+        self.with_query_budget(||{
+            let tx=self.conn.unchecked_transaction()?;
+            let payload:String=tx.query_row("SELECT payload FROM cov_maps WHERE map_id=?1",[&p.map_id],|r|r.get(0))?;
+            let map:Map=serde_json::from_str(&payload)?;
+            if map.id()?!=p.map_id||map.build.source_tree!=p.source_tree||map.build.artifact_sha256!=p.artifact_sha256{
+                return deny("pinned tree/map/artifact mismatch");
+            }
+            let mut observed:BTreeMap<String,Vec<&'static str>>=BTreeMap::new();
+            let mut unexpected=BTreeSet::new();
+            {
+                let mut q=tx.prepare(include_str!("bound_receipt_rows.sql"))?;
+                let mut rows=q.query([&p.map_id])?;
+                let mut count=0usize;
+                while let Some(row)=rows.next()?{
+                    count+=1;
+                    if count>16384{return deny("bound receipt budget exceeded");}
+                    let test:String=row.get(0)?;
+                    let run:String=row.get(1)?;
+                    if !valid_id(&test)||!valid_id(&run){return deny("invalid stored test or run ID");}
+                    let Some(want)=expected.get(test.as_str()) else {unexpected.insert(test);continue;};
+                    let complete:i64=row.get(2)?;
+                    let passed:i64=row.get(3)?;
+                    let lost:String=row.get(4)?;
+                    let test_hash:Option<String>=row.get(5)?;
+                    let inventory:Option<String>=row.get(6)?;
+                    let artifact:Option<String>=row.get(7)?;
+                    let saturated:bool=row.get(8)?;
+                    let status=if test_hash.is_none()||inventory.is_none()||artifact.is_none(){"unbound"}
+                        else if test_hash.as_deref()!=Some(*want)||inventory.as_deref()!=Some(p.inventory_sha256.as_str())
+                            ||artifact.as_deref()!=Some(p.artifact_sha256.as_str()){"identity_mismatch"}
+                        else if complete!=1||passed!=1||lost!="0"||saturated{"invalid_execution"}
+                        else {"declared_match"};
+                    observed.entry(test).or_default().push(status);
+                }
+            }
+            let mut tests=Vec::new();
+            let mut all=unexpected.is_empty();
+            for id in expected.keys(){
+                let status=match observed.get(*id).map(Vec::as_slice){
+                    None|Some([])=>"missing",
+                    Some([s])=>*s,
+                    Some(_)=>"duplicate",
+                };
+                all &= status=="declared_match";
+                tests.push(json!({"test_id":id,"status":status}));
+            }
+            let report=json!({"schema":"atto-pr-bound-receipt-review-v1","map_id":p.map_id,"source_tree":p.source_tree,
+                "inventory_sha256":p.inventory_sha256,"artifact_sha256":p.artifact_sha256,"tests":tests,
+                "unexpected_tests":unexpected,"declared_inventory_match":all,"g8_certified":false,
+                "merge_eligible":false,"scope":"declared content bindings only; independent inventory completeness, producer authenticity and semantic/site qualification not established"});
+            tx.commit()?;
+            Ok(report)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    use crate::{Build,Site};
+    use std::path::Path;
+    #[test]
+    fn atomic_binding_replay_and_inventory_review(){
+        let mut store=Store::open(Path::new(":memory:")).unwrap();
+        let map=Map{version:1,build:Build{source_tree:"a".repeat(40),artifact_sha256:"b".repeat(64),
+            compiler_sha256:"c".repeat(64),config_sha256:"d".repeat(64),static_manifest_sha256:None,
+            backend:"rs".into(),target:"wasm32".into()},sites:vec![Site{semantic_id:"site".into(),
+            kind:"function".into(),symbol:"f".into(),file:"f.atto".into(),line:1,column:1}]};
+        let id=store.import_map(&map).unwrap();
+        let run=Run{version:1,run_id:"legacy".into(),map_id:id.clone(),test_id:"t".into(),complete:true,
+            passed:true,lost_events:0,hits:vec![1],assertions:vec![]};
+        let binding=Binding{test_sha256:"e".repeat(64),inventory_sha256:"f".repeat(64),artifact_sha256:"b".repeat(64)};
+        let p=BoundPolicy{version:1,map_id:id,source_tree:"a".repeat(40),inventory_sha256:"f".repeat(64),
+            artifact_sha256:"b".repeat(64),expected_tests:vec![ExpectedTest{test_id:"t".into(),test_sha256:"e".repeat(64)}]};
+        assert_eq!(store.review_bound_receipts(&p).unwrap()["tests"][0]["status"],"missing");
+        store.import_run(&run).unwrap();
+        let mut receipt=BoundRun{run:run.clone(),binding};
+        assert!(store.import_bound_run(&receipt).is_err());
+        assert_eq!(store.review_bound_receipts(&p).unwrap()["tests"][0]["status"],"unbound");
+        let mut fresh=Store::open(Path::new(":memory:")).unwrap();
+        fresh.import_map(&map).unwrap();
+        receipt.run.run_id="bound".into();
+        let good=receipt.binding.clone();
+        receipt.binding.artifact_sha256="0".repeat(64);
+        assert!(fresh.import_bound_run(&receipt).is_err());
+        assert_eq!(fresh.review_bound_receipts(&p).unwrap()["tests"][0]["status"],"missing");
+        receipt.binding=good;
+        fresh.import_bound_run(&receipt).unwrap();
+        fresh.import_bound_run(&receipt).unwrap();
+        assert!(fresh.import_run(&receipt.run).is_err());
+        let v=fresh.review_bound_receipts(&p).unwrap();
+        assert_eq!(v["declared_inventory_match"],true);
+        assert_eq!(v["merge_eligible"],false);
+        receipt.binding.test_sha256="0".repeat(64);
+        assert!(fresh.import_bound_run(&receipt).is_err());
+        receipt.run.run_id="retry".into();
+        fresh.import_bound_run(&receipt).unwrap();
+        assert_eq!(fresh.review_bound_receipts(&p).unwrap()["tests"][0]["status"],"duplicate");
+    }
+}

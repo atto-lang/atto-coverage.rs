@@ -4,6 +4,7 @@ pub mod qualification;
 pub mod inventory;
 pub mod exec;
 pub mod pr;
+pub mod bound_receipts;
 
 use rusqlite::{params, Connection, OptionalExtension, OpenFlags};
 use serde::{Deserialize, Serialize};
@@ -118,6 +119,7 @@ impl Store {
         conn.pragma_update(None, "foreign_keys", "ON")?;
         let tx = conn.transaction()?;
         tx.execute_batch(SCHEMA)?;
+        tx.execute_batch(include_str!("bound_receipt_schema.sql"))?;
         let version: u32 = tx.query_row("SELECT version FROM cov_schema WHERE singleton=1", [], |r| r.get(0))?;
         if version != VERSION { return deny("unsupported coverage database schema"); }
         tx.commit()?;
@@ -151,6 +153,13 @@ impl Store {
         Ok(id)
     }
     pub fn import_run(&mut self, run: &Run) -> Result<()> {
+        self.import_run_inner(run,None)
+    }
+    pub fn import_bound_run(&mut self, receipt:&bound_receipts::BoundRun)->Result<()> {
+        receipt.binding.validate()?;
+        self.import_run_inner(&receipt.run,Some(&receipt.binding))
+    }
+    fn import_run_inner(&mut self, run: &Run, binding:Option<&bound_receipts::Binding>) -> Result<()> {
         if run.version != VERSION || !valid_id(&run.run_id) || !valid_id(&run.test_id) || !sha256(&run.map_id) {
             return deny("invalid run identity");
         }
@@ -170,12 +179,29 @@ impl Store {
         let tx = self.conn.transaction()?;
         let n: i64 = tx.query_row("SELECT site_count FROM cov_maps WHERE map_id=?1", [&run.map_id], |r| r.get(0))?;
         if n != run.hits.len() as i64 { return deny("counter count does not match map"); }
+        if let Some(b)=binding {
+            let payload:String=tx.query_row("SELECT payload FROM cov_maps WHERE map_id=?1",[&run.map_id],|r|r.get(0))?;
+            let map:Map=serde_json::from_str(&payload)?;
+            if map.id()?!=run.map_id || map.build.artifact_sha256!=b.artifact_sha256 {
+                return deny("bound receipt artifact or map mismatch");
+            }
+        }
         let existing: Option<String> = tx.query_row("SELECT fingerprint FROM cov_runs WHERE run_id=?1", [&run.run_id], |r| r.get(0)).optional()?;
         if let Some(old) = existing {
             if old != fingerprint { return deny("conflicting run ID"); }
+            let previous:Option<bound_receipts::Binding>=tx.query_row(
+                "SELECT test_sha256,inventory_sha256,artifact_sha256 FROM cov_run_bindings_v1 WHERE run_id=?1 AND map_id=?2",
+                params![run.run_id,run.map_id],|r|Ok(bound_receipts::Binding{
+                    test_sha256:r.get(0)?,inventory_sha256:r.get(1)?,artifact_sha256:r.get(2)?
+                })).optional()?;
+            if previous.as_ref()!=binding {return deny("conflicting or retroactive receipt binding");}
         } else {
             tx.execute("INSERT INTO cov_runs VALUES (?1,?2,?3,?4,?5,?6,?7)",
                 params![run.run_id,run.map_id,run.test_id,run.complete,run.passed,run.lost_events.to_string(),fingerprint])?;
+            if let Some(b)=binding {
+                tx.execute("INSERT INTO cov_run_bindings_v1 VALUES (?1,?2,?3,?4,?5)",
+                    params![run.run_id,run.map_id,b.test_sha256,b.inventory_sha256,b.artifact_sha256])?;
+            }
             for (i,count) in run.hits.iter().enumerate().filter(|(_,n)| **n != 0) {
                 tx.execute("INSERT INTO cov_hits VALUES (?1,?2,?3,?4)", params![run.run_id,run.map_id,i as i64,*count])?;
             }

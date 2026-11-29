@@ -24,7 +24,7 @@ fn run() -> Result<()> {
         return Err("atto coverage: automatic instrumented build/test workflow is not implemented yet; use atto coverage --help for evidence commands".into());
     }
     if a.len()==1 && matches!(a[0].as_str(),"--help"|"-h"|"help") {
-        println!("atto coverage\n  import-map DB MAP_JSON\n  import-run DB RUN_JSON\n  list-maps DB\n  summary DB MAP_ID\n  gate DB MAP_ID\n  qualify DB POLICY_JSON\n  qualify-semantic DB POLICY_JSON\n  plan-probes INVENTORY_JSON\n  verify-map INVENTORY_JSON MAP_JSON\n  aql DB QUERY\n  pr prioritize DB REQUEST_JSON\n  pr delta DB BASE_MAP HEAD_MAP BASE_TREE HEAD_TREE BASE_MANIFEST HEAD_MANIFEST\n  mcp DB\n  run DB MAP_JSON GUEST.wasm [--test-id ID] [--node PATH]\n  serve [--db PATH] [--port PORT]\n  query DB AQL\nAutomatic build/test workflow pending compiler integration.");
+        println!("atto coverage\n  import-map DB MAP_JSON\n  import-run DB RUN_JSON\n  import-bound-run DB RECEIPT_JSON\n  review-bound-receipts DB POLICY_JSON\n  list-maps DB\n  summary DB MAP_ID\n  gate DB MAP_ID\n  qualify DB POLICY_JSON\n  qualify-semantic DB POLICY_JSON\n  plan-probes INVENTORY_JSON\n  verify-map INVENTORY_JSON MAP_JSON\n  aql DB QUERY\n  pr prioritize DB REQUEST_JSON\n  pr delta DB BASE_MAP HEAD_MAP BASE_TREE HEAD_TREE BASE_MANIFEST HEAD_MANIFEST\n  mcp DB\n  run DB MAP_JSON GUEST.wasm [--test-id ID] [--node PATH]\n  serve [--db PATH] [--port PORT]\n  query DB AQL\nAutomatic build/test workflow pending compiler integration.");
         return Ok(());
     }
     let cmd=arg(&a,0)?;
@@ -77,6 +77,13 @@ fn run() -> Result<()> {
     match (cmd,a.len()) {
         ("import-map",3) => println!("{}", Store::open(db)?.import_map(&load::<Map>(arg(&a,2)?)?)?),
         ("import-run",3) => Store::open(db)?.import_run(&load::<Run>(arg(&a,2)?)?)?,
+        ("import-bound-run",3) => Store::open(db)?.import_bound_run(&load::<atto_coverage::bound_receipts::BoundRun>(arg(&a,2)?)?)?,
+        ("review-bound-receipts",3) => {
+            let p=load::<atto_coverage::bound_receipts::BoundPolicy>(arg(&a,2)?)?;
+            let v=Store::read_only(db)?.review_bound_receipts(&p)?;
+            println!("{v}");
+            if v["declared_inventory_match"]!=true {return Err("bound receipt inventory mismatch".into());}
+        },
         ("list-maps",2) => println!("{}", json!(Store::read_only(db)?.list_maps("",100)?)),
         ("summary",3) => println!("{}", Store::read_only(db)?.summary(arg(&a,2)?)?),
         ("gate",3) => {
