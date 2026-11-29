@@ -75,3 +75,7 @@ jobs:
           assert out.split() == ['unsat'] * 8 + ['sat'] * 4, out
           print('8 invariant violations UNSAT; 4 negative controls SAT')
           PY
+      - name: Prove full-width quiescent bank transition composition
+        run: |
+          z3 -smt2 formal/quiescent_composition.smt2 > /tmp/quiescent-composition-results
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat | diff - /tmp/quiescent-composition-results
