@@ -125,6 +125,35 @@ pub(crate) fn aggregate_impl<'a, const N: usize>(
     Some(if out.contains(&u32::MAX) { Snapshot::Saturated } else { Snapshot::Complete })
 }
 
+/// Immutable aggregate backed by caller-owned storage. Exactly one local
+/// handoff per prepared value; diagnostic reads do not consume it. The
+/// trusted coordinator must create at most one value for the frozen healthy
+/// run and authenticate every receipt. This is not durable delivery or a
+/// scheduler admission/cleanup proof. No allocation or guest callbacks.
+pub struct PreparedCohort<'a, const N: usize> {
+    hits: &'a [u32; N],
+    status: Snapshot,
+    published: bool,
+}
+impl<'a, const N: usize> PreparedCohort<'a, N> {
+    pub fn prepare(
+        map: &Digest, session: &Digest, expected: &[u64],
+        receipts: &[ActorSnapshotRef<'_, N>], seen: &mut [bool],
+        storage: &'a mut [u32; N],
+    ) -> Option<Self> {
+        let status = aggregate_actor_snapshot_refs(map, session, expected, receipts, seen, storage)?;
+        Some(Self { hits: storage, status, published: false })
+    }
+    pub fn snapshot(&self) -> (Snapshot, &[u32; N]) {
+        (self.status, self.hits)
+    }
+    pub fn publish(&mut self) -> Option<(Snapshot, &[u32; N])> {
+        if self.published { return None; }
+        self.published = true;
+        Some(self.snapshot())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -134,6 +163,29 @@ mod tests {
     fn receipt(incarnation: u64, hits: [u32; 2]) -> ActorSnapshot<2> {
         ActorSnapshot { incarnation, map: MAP, session: SESSION,
             status: if hits.contains(&MAX) { Snapshot::Saturated } else { Snapshot::Complete }, hits }
+    }
+
+    #[test]
+    fn prepared_cohort_publishes_once_but_diagnostics_repeat() {
+        let rows = [receipt(1,[1,MAX-1]),receipt(2,[2,1])];
+        let refs = rows.each_ref().map(ActorSnapshot::as_ref);
+        let mut storage = [71,83];
+        let mut seen = [false;2];
+        assert!(PreparedCohort::prepare(&MAP,&SESSION,&[1,2],&refs[..1],&mut seen,&mut storage).is_none());
+        assert_eq!(storage,[71,83]);
+        let mut cohort = PreparedCohort::prepare(&MAP,&SESSION,&[1,2],&refs,&mut seen,&mut storage).unwrap();
+        assert_eq!(cohort.snapshot(),(Snapshot::Saturated,&[3,MAX]));
+        assert_eq!(cohort.snapshot(),(Snapshot::Saturated,&[3,MAX]));
+        assert_eq!(cohort.publish(),Some((Snapshot::Saturated,&[3,MAX])));
+        assert!(cohort.publish().is_none());
+        assert_eq!(cohort.snapshot(),(Snapshot::Saturated,&[3,MAX]));
+        let one = [receipt(1,[7,9])];
+        let refs = one.each_ref().map(ActorSnapshot::as_ref);
+        let mut storage = [0;2];
+        let mut good = PreparedCohort::prepare(&MAP,&SESSION,&[1],&refs,&mut [false],&mut storage).unwrap();
+        assert_eq!(good.publish(),Some((Snapshot::Complete,&[7,9])));
+        assert!(good.publish().is_none());
+        assert_eq!(good.snapshot(),(Snapshot::Complete,&[7,9]));
     }
 
     #[test]

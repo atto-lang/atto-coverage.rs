@@ -77,3 +77,16 @@ and panic, including failed cleanup, and is not an implementation of the
 scheduler or a weak-memory proof.
 
 The fixed-array and borrowed slice cohort entry points share one validator and saturating aggregation implementation. The slice adapter preserves caller-provided scratch/output and runtime-sized roster admission from #20, without copying counter arrays. actor_snapshot_into captures a sealed bank into caller-owned storage, avoiding a second counter array on the stack. This is a proposed consolidation of #20/#21, not a merged runtime guarantee. Rust tests exercise both adapters on the same reference vectors; independently executed finite Python cases are model evidence, not Rust execution.
+
+### Shared publication contract
+
+Forge #419 and LLVM #1196 distinguish diagnostic snapshots from exactly one
+local publication handoff. A saturated result is still incomplete evidence;
+failed cleanup, missing receipts or unfrozen admission block publication.
+The Rust PreparedCohort borrows caller-owned validated aggregate storage;
+it cannot be copied or cloned and exposes repeatable read-only diagnostics.
+The trusted scheduler must create at most one prepared value per healthy,
+frozen session. Local handoff is not durable exactly-once persistence.
+The SMT abstraction verifies seven invariants and three negative controls;
+it assumes serialized access and immutable readiness/counts. Rust tests
+are source-authored, not locally executed (Cargo unavailable).

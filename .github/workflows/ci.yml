@@ -90,3 +90,7 @@ jobs:
         run: |
           z3 -smt2 formal/actor_session.smt2 > /tmp/actor-session-results
           printf '%s\n' unsat unsat unsat unsat sat sat sat | diff - /tmp/actor-session-results
+      - name: Prove serialized once-only publication contract
+        run: |
+          z3 -smt2 formal/coverage_publication.smt2 > /tmp/coverage-publication-results
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat sat sat sat | diff - /tmp/coverage-publication-results
