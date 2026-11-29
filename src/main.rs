@@ -20,7 +20,7 @@ fn run() -> Result<()> {
         return Err("atto coverage: automatic instrumented build/test workflow is not implemented yet; use atto coverage --help for evidence commands".into());
     }
     if a.len()==1 && matches!(a[0].as_str(),"--help"|"-h"|"help") {
-        println!("atto coverage\n  import-map DB MAP_JSON\n  import-run DB RUN_JSON\n  list-maps DB\n  summary DB MAP_ID\n  gate DB MAP_ID\n  qualify DB POLICY_JSON\n  mcp DB\nAutomatic build/test workflow pending compiler integration.");
+        println!("atto coverage\n  import-map DB MAP_JSON\n  import-run DB RUN_JSON\n  list-maps DB\n  summary DB MAP_ID\n  gate DB MAP_ID\n  qualify DB POLICY_JSON\n  qualify-semantic DB POLICY_JSON\n  mcp DB\nAutomatic build/test workflow pending compiler integration.");
         return Ok(());
     }
     let cmd=arg(&a,0)?;
@@ -35,14 +35,15 @@ fn run() -> Result<()> {
             println!("{v}");
             if v["declared_sites_gate"] != true { return Err("declared site coverage gate failed".into()); }
         }
-        ("qualify",3) => {
+        ("qualify",3) | ("qualify-semantic",3) => {
             let policy=load::<QualificationPolicy>(arg(&a,2)?)?;
             let v=Store::read_only(db)?.qualify(&policy)?;
             println!("{v}");
-            if v["policy_gate"] != true { return Err("coverage qualification policy failed".into()); }
+            let gate=if cmd=="qualify-semantic" {"semantic_gate"} else {"policy_gate"};
+            if v[gate] != true { return Err("coverage qualification policy failed".into()); }
         }
         ("mcp",2) => serve(&Store::read_only(db)?)?,
-        _ => return Err("usage: atto coverage {import-map|import-run|summary|gate|qualify} DB INPUT_OR_MAP_ID; atto coverage {mcp|list-maps} DB".into()),
+        _ => return Err("usage: atto coverage {import-map|import-run|summary|gate|qualify|qualify-semantic} DB INPUT_OR_MAP_ID; atto coverage {mcp|list-maps} DB".into()),
     }
     Ok(())
 }

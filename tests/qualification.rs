@@ -20,12 +20,13 @@ fn fixture() -> (Store, QualificationPolicy) {
     let policy = QualificationPolicy {
         version: 1, map_id, expected_tests: vec!["ok".into(), "disk-full".into()],
         required_kinds: vec!["region".into(), "error".into(), "cleanup".into()],
+        required_assertions:vec![],
     };
     (db, policy)
 }
 fn receipt(p: &QualificationPolicy, id: &str, test: &str, hits: Vec<u32>) -> Run {
     Run { version:1, run_id:id.into(), map_id:p.map_id.clone(), test_id:test.into(),
-        complete:true, passed:true, lost_events:0, hits }
+        complete:true, passed:true, lost_events:0, hits, assertions:vec![] }
 }
 fn complete(db: &mut Store, p: &QualificationPolicy) {
     db.import_run(&receipt(p,"r1","ok",vec![1,0,1])).unwrap();
@@ -91,4 +92,49 @@ fn invalid_policies_and_unknown_maps_fail_closed() {
     let mut q=p.clone(); q.required_kinds.push("error".into()); assert!(db.qualify(&q).is_err());
     let mut q=p.clone(); q.map_id="d".repeat(64); assert!(db.qualify(&q).is_err());
     let mut q=p; q.version=2; assert!(db.qualify(&q).is_err());
+}
+
+#[test]
+fn semantic_gate_requires_same_test_site_contract() {
+    use atto_coverage::Assertion;
+    use atto_coverage::qualification::RequiredAssertion;
+    let (mut db,mut p)=fixture();
+    p.required_assertions=vec![
+        RequiredAssertion{semantic_id:"s1".into(),test_id:"disk-full".into(),contract_id:"correct-error".into()},
+        RequiredAssertion{semantic_id:"s2".into(),test_id:"disk-full".into(),contract_id:"released".into()},
+    ];
+    let mut ok=receipt(&p,"r1","ok",vec![1,0,1]);
+    ok.assertions.push(Assertion{ordinal:2,contract_id:"released".into(),passed:true});
+    db.import_run(&ok).unwrap();
+    let mut err=receipt(&p,"r2","disk-full",vec![0,1,1]);
+    err.assertions.push(Assertion{ordinal:1,contract_id:"correct-error".into(),passed:true});
+    db.import_run(&err).unwrap();
+    let v=db.qualify(&p).unwrap();
+    assert_eq!(v["policy_gate"],true);
+    assert_eq!(v["semantic_gate"],false);
+    assert_eq!(v["missing_assertions"].as_array().unwrap().len(),1);
+    // An assertion from another test cannot fulfill the required contract.
+    p.required_assertions[1].test_id="ok".into();
+    assert_eq!(db.qualify(&p).unwrap()["semantic_gate"],true);
+    p.required_assertions.pop();
+    assert_eq!(db.qualify(&p).unwrap()["semantic_gate"],false);
+}
+#[test]
+fn assertion_import_rejects_unhit_duplicate_and_contradictory_receipts(){
+    use atto_coverage::Assertion;
+    let (mut db,p)=fixture();
+    let mut r=receipt(&p,"r","ok",vec![1,0,1]);
+    r.assertions.push(Assertion{ordinal:1,contract_id:"error".into(),passed:true});
+    assert!(db.import_run(&r).is_err());
+    r.assertions[0].ordinal=2;
+    r.assertions[0].passed=false;
+    assert!(db.import_run(&r).is_err());
+    r.assertions[0].passed=true;
+    r.assertions.push(r.assertions[0].clone());
+    assert!(db.import_run(&r).is_err());
+    r.assertions.pop();
+    db.import_run(&r).unwrap();
+    db.import_run(&r).unwrap();
+    r.assertions[0].contract_id="different".into();
+    assert!(db.import_run(&r).is_err());
 }

@@ -88,6 +88,16 @@ pub struct Run {
     pub lost_events: u64,
     // Dense indices correspond exactly to Map.sites. MAX is reserved for loss.
     pub hits: Vec<u32>,
+    /// Producer-reported assertions, tied to this exact test and hit site.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assertions: Vec<Assertion>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Assertion {
+    pub ordinal: u32,
+    pub contract_id: String,
+    pub passed: bool,
 }
 
 const SCHEMA: &str = include_str!("schema.sql");
@@ -138,6 +148,15 @@ impl Store {
         if run.complete && (run.lost_events != 0 || run.hits.contains(&u32::MAX)) {
             return deny("complete run claims lost or saturated evidence");
         }
+        if run.assertions.len()>1_000_000 { return deny("assertion budget exceeded"); }
+        let mut unique=HashSet::new();
+        for a in &run.assertions {
+            if !valid_id(&a.contract_id) || !unique.insert((a.ordinal,&a.contract_id))
+                || !run.hits.get(a.ordinal as usize).is_some_and(|n| *n>0 && *n<u32::MAX)
+                || (run.passed && !a.passed) {
+                return deny("duplicate, invalid, unhit or contradictory assertion");
+            }
+        }
         let fingerprint = digest(run)?;
         let tx = self.conn.transaction()?;
         let n: i64 = tx.query_row("SELECT site_count FROM cov_maps WHERE map_id=?1", [&run.map_id], |r| r.get(0))?;
@@ -150,6 +169,10 @@ impl Store {
                 params![run.run_id,run.map_id,run.test_id,run.complete,run.passed,run.lost_events.to_string(),fingerprint])?;
             for (i,count) in run.hits.iter().enumerate().filter(|(_,n)| **n != 0) {
                 tx.execute("INSERT INTO cov_hits VALUES (?1,?2,?3,?4)", params![run.run_id,run.map_id,i as i64,*count])?;
+            }
+            for a in &run.assertions {
+                tx.execute("INSERT INTO cov_assertions VALUES (?1,?2,?3,?4,?5)",
+                    params![run.run_id,run.map_id,a.ordinal,a.contract_id,a.passed])?;
             }
         }
         tx.commit()?;
