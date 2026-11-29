@@ -53,7 +53,7 @@ function guest(bytes, maxOutput, maxCounters) {
   if (outputExceeded) throw Error('guest output budget exceeded');
   const names = Object.keys(inst.exports).filter(n => n.startsWith('__atto_cov_'));
   if (names.length > maxCounters) throw Error('counter budget exceeded');
-  const counters = [];
+  const counters = [], globals = [];
   for (let i = 0; i < names.length; i++) {
     const g = inst.exports[`__atto_cov_${i}`];
     // Current canonical compiler exports i64 globals. Reject Number-valued
@@ -63,6 +63,14 @@ function guest(bytes, maxOutput, maxCounters) {
     const v = g.value;
     if (v < 0n || v > 4294967295n) throw Error('coverage counter outside u32 range');
     counters.push(Number(v));
+    globals.push(g);
+  }
+  // Capture the original values first. After guest execution, require mutable,
+  // independent counter storage. Distinct JS wrappers may alias one Wasm global.
+  // The instance is discarded after this check; no guest code runs again.
+  for (let i = 0; i < globals.length; i++) globals[i].value = BigInt(i + 1);
+  for (let i = 0; i < globals.length; i++) {
+    if (globals[i].value !== BigInt(i + 1)) throw Error('aliased coverage counters');
   }
   const panicGlobal = inst.exports.panic_code;
   const panic = panicGlobal === undefined ? 0 : panicGlobal.value;
