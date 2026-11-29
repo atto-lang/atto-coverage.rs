@@ -15,6 +15,13 @@ fn arg<'a>(a: &'a [String], i: usize) -> Result<&'a str> {
 }
 fn run() -> Result<()> {
     let a: Vec<String> = std::env::args().skip(1).collect();
+    if a.is_empty() {
+        return Err("atto coverage: automatic instrumented build/test workflow is not implemented yet; use atto coverage --help for evidence commands".into());
+    }
+    if a.len()==1 && matches!(a[0].as_str(),"--help"|"-h"|"help") {
+        println!("atto coverage\n  import-map DB MAP_JSON\n  import-run DB RUN_JSON\n  list-maps DB\n  summary DB MAP_ID\n  gate DB MAP_ID\n  mcp DB\nAutomatic build/test workflow pending compiler integration.");
+        return Ok(());
+    }
     let cmd=arg(&a,0)?;
     let db=Path::new(arg(&a,1)?);
     match (cmd,a.len()) {
@@ -28,7 +35,7 @@ fn run() -> Result<()> {
             if v["declared_sites_gate"] != true { return Err("declared site coverage gate failed".into()); }
         }
         ("mcp",2) => serve(&Store::read_only(db)?)?,
-        _ => return Err("usage: atto-coverage {import-map|import-run|summary|gate} DB INPUT_OR_MAP_ID; atto-coverage {mcp|list-maps} DB".into()),
+        _ => return Err("usage: atto coverage {import-map|import-run|summary|gate} DB INPUT_OR_MAP_ID; atto coverage {mcp|list-maps} DB".into()),
     }
     Ok(())
 }

@@ -43,3 +43,6 @@ A hostile local database or producer is outside this initial trust model.
 
 Roadmap: [AttoLang 1.0](https://chatgpt.com/space/page_ce18e818187c8191af3fe006c56df265);
 [AttoIndex](https://github.com/atto-lang/atto-index.rs).
+
+Public CLI: `atto coverage`; `atto-coverage` is the internal executable extension
+that the main CLI discovers and launches. Never source shell code from a project.
