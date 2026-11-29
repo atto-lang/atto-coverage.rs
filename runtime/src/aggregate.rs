@@ -94,7 +94,7 @@ pub fn aggregate_actor_snapshot_refs<const N: usize>(
     aggregate_impl(map, session, expected, receipts.len(), seen, out, |i| receipts[i])
 }
 
-fn aggregate_impl<'a, const N: usize>(
+pub(crate) fn aggregate_impl<'a, const N: usize>(
     map: &Digest, session: &Digest, expected: &[u64], count: usize,
     seen: &mut [bool], out: &mut [u32; N],
     receipt_at: impl Fn(usize) -> ActorSnapshotRef<'a, N>,
