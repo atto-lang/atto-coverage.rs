@@ -2,7 +2,7 @@
 mod local_aql;
 mod local_web;
 mod web_queries;
-use atto_coverage::{Map, Run, Store, Result, aql};
+use atto_coverage::{Map, Run, Store, Result, aql, service};
 use atto_coverage::qualification::QualificationPolicy;
 use atto_coverage::inventory::Inventory;
 use std::{fs::File, io::{self, BufRead, Read, Write}, path::Path};
@@ -117,44 +117,15 @@ fn tools() -> Value {
         {"name":"find_tests_covering","description":"Passing complete tests covering a semantic site; paginate by test ID","inputSchema":{"type":"object","properties":{"map_id":map,"semantic_id":{"type":"string"},"after":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":1000}},"required":["map_id","semantic_id"],"additionalProperties":false}}
     ])
 }
+/// MCP/CLI dispatch: the shared library service, plus the binary-local AQL
+/// preview (`atto_query`, web_queries), which the library cannot reach.
 fn call(store: &Store, p: &Value) -> Result<Value> {
-    let name=p["name"].as_str().ok_or("missing tool name")?;
-    if name=="execute_aql" {
-        let q=aql::parse(aql::Service::Coverage,aql::query_text(&p["arguments"])?)?;
-        return call(store,&json!({"name":q.name,"arguments":q.args}));
-    }
-    let a=p["arguments"].as_object().ok_or("missing arguments")?;
-    if name=="atto_query" {
+    if p["name"].as_str()==Some("atto_query") {
+        let a=p["arguments"].as_object().ok_or("missing arguments")?;
         if a.len()!=1{return Err("expected only query".into());}
         return web_queries::query(store,a.get("query").and_then(Value::as_str).ok_or("missing query")?).map_err(Into::into);
     }
-    let allowed: &[&str] = match name {
-        "list_coverage_maps" => &["after","limit"],
-        "coverage_summary" => &["map_id"],
-        "find_uncovered_sites" => &["map_id","after","limit"],
-        "find_tests_covering" => &["map_id","semantic_id","after","limit"],
-        _ => return Err("unknown tool".into()),
-    };
-    if a.keys().any(|k| !allowed.contains(&k.as_str())) { return Err("unknown argument".into()); }
-    let limit=match a.get("limit") {
-        None=>100,
-        Some(v)=>u32::try_from(v.as_u64().ok_or("invalid limit")?)?,
-    };
-    if name=="list_coverage_maps" {
-        return Ok(json!(store.list_maps(match a.get("after") {
-            None=>"", Some(v)=>v.as_str().ok_or("invalid after")?,
-        },limit)?));
-    }
-    let map=a.get("map_id").and_then(Value::as_str).ok_or("missing map_id")?;
-    match name {
-        "coverage_summary" => store.summary(map),
-        "find_uncovered_sites" => Ok(json!(store.uncovered(map,match a.get("after") {
-            None=>-1, Some(v)=>v.as_i64().ok_or("invalid after")?,
-        },limit)?)),
-        "find_tests_covering" => Ok(json!(store.tests_for(map,a.get("semantic_id").and_then(Value::as_str).ok_or("missing semantic_id")?,
-            match a.get("after") {None=>"",Some(v)=>v.as_str().ok_or("invalid after")?},limit)?)),
-        _ => Err("unknown tool".into()),
-    }
+    service::call(store,p)
 }
 fn error(id: Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
