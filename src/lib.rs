@@ -469,3 +469,49 @@ mod replay_integrity_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod relational_evidence_tests {
+    use super::*;
+    use crate::qualification::QualificationPolicy;
+    fn fixture() -> (Store, Run, QualificationPolicy) {
+        let mut store=Store::open(Path::new(":memory:")).unwrap();
+        let map=Map{version:VERSION,build:Build{source_tree:"tree".into(),artifact_sha256:"a".repeat(64),
+            compiler_sha256:"b".repeat(64),config_sha256:"c".repeat(64),static_manifest_sha256:None,
+            backend:"atto-source.rs".into(),target:"wasm32".into()},
+            sites:vec![Site{semantic_id:"s0".into(),kind:"region".into(),symbol:"f".into(),
+                file:"f.atto".into(),line:1,column:1}]};
+        let id=store.import_map(&map).unwrap();
+        let run=Run{version:VERSION,run_id:"r".into(),map_id:id.clone(),test_id:"t".into(),
+            complete:true,passed:true,lost_events:0,hits:vec![1],assertions:vec![]};
+        store.import_run(&run).unwrap();
+        let policy=QualificationPolicy{version:VERSION,map_id:id,expected_tests:vec!["t".into()],
+            required_kinds:vec!["region".into()],required_assertions:vec![]};
+        (store,run,policy)
+    }
+    #[test]
+    fn real_affinity_and_orphan_mutations_fail_closed() {
+        for sql in [
+            "UPDATE cov_hits SET count=1.5",
+            "INSERT INTO cov_hits SELECT 'orphan',map_id,ordinal,1 FROM cov_hits",
+            "INSERT INTO cov_hits SELECT run_id,map_id,ordinal+1,1 FROM cov_hits",
+            "INSERT INTO cov_assertions SELECT 'orphan',map_id,ordinal,'c',1 FROM cov_hits",
+            "UPDATE cov_runs SET complete=0; UPDATE cov_hits SET count=4294967295; INSERT INTO cov_assertions SELECT run_id,map_id,ordinal,'c',1 FROM cov_hits",
+        ] {
+            let (store,_,policy)=fixture();
+            assert_eq!(store.qualify(&policy).unwrap()["policy_gate"],true);
+            store.conn.execute_batch("PRAGMA foreign_keys=OFF;").unwrap();
+            store.conn.execute_batch(sql).unwrap();
+            assert!(store.summary(&policy.map_id).is_err(),"{sql}");
+            assert!(store.qualify(&policy).is_err(),"{sql}");
+        }
+    }
+    #[test]
+    fn import_run_does_not_trust_damaged_map_projection() {
+        let (mut store,mut run,_)=fixture();
+        store.conn.execute_batch("UPDATE cov_sites SET symbol='wrong'").unwrap();
+        run.run_id="next".into();
+        assert!(store.import_run(&run).is_err());
+        assert_eq!(store.conn.query_row("SELECT COUNT(*) FROM cov_runs",[],|r|r.get::<_,i64>(0)).unwrap(),1);
+    }
+}
