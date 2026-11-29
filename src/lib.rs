@@ -106,6 +106,12 @@ pub struct Assertion {
 const SCHEMA: &str = include_str!("schema.sql");
 pub struct Store { conn: Connection }
 impl Store {
+    /// Budget for typed AQL queries, on the host only. An interrupted
+    /// statement returns an error, never partial qualifying evidence.
+    pub fn with_query_budget<T>(&self, query: impl FnOnce() -> Result<T>) -> Result<T> {
+        crate::query_budget::run(&self.conn, 2000, std::time::Duration::from_secs(2), query)
+    }
+
     pub fn open(path: &Path) -> Result<Self> {
         let mut conn = Connection::open(path)?;
         conn.busy_timeout(Duration::from_secs(5))?;
@@ -119,7 +125,7 @@ impl Store {
     }
     pub fn read_only(path: &Path) -> Result<Self> {
         let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        conn.busy_timeout(Duration::from_secs(5))?;
+        conn.busy_timeout(Duration::from_millis(250))?;
         conn.pragma_update(None, "query_only", "ON")?;
         conn.pragma_update(None, "trusted_schema", "OFF")?;
         let version: u32 = conn.query_row("SELECT version FROM cov_schema WHERE singleton=1", [], |r| r.get(0))?;
@@ -235,3 +241,5 @@ impl Store {
 pub mod aql;
 
 pub mod service;
+
+mod query_budget;

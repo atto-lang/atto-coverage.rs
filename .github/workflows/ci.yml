@@ -12,6 +12,13 @@ jobs:
           python3 formal/qualification_model.py
           python3 formal/assertions_model.py
           node formal/wasm_probe_model.js
+          python3 formal/query_budget_model.py
+          for cc in gcc clang; do
+            for opt in 0 2; do
+              "$cc" -std=c11 -Wall -Wextra -Werror -O"$opt" formal/native_probe.c -o "/tmp/atto-probe-$cc-$opt"
+              "/tmp/atto-probe-$cc-$opt"
+            done
+          done
           python3 formal/web_policy_model.py
           node tests/web_browser.test.js
           python3 formal/counter_quiescence_model.py

@@ -171,3 +171,5 @@ AttoIndex has its own ten mandatory acceptance criteria: incremental correctness
 - [AttoIndex](https://github.com/atto-lang/atto-index.rs): static facts, semantic queries and PR snapshots.
 
 The current README describes the source on main, not verified release binaries. Older foundation/branch-specific documents may describe a narrower historical interface. MC/DC, independently checked unreachable certificates, deterministic fault injection across real backends, full typed-IR instrumentation, artifact equivalence and authenticated exact-head Tier 1 evidence remain release work. A hit is never proof of correctness; the G8 release gate remains mandatory and uncertified.
+
+Typed AQL operations install a temporary SQLite progress hook (2,000 callbacks at 1,000 VM instructions, or a two-second elapsed-time check) and clear it on success/error/unwind. Read-only database busy timeout is 250 ms. These are cooperative SQLite limits, not a hard process-wide deadline or memory ceiling; direct non-AQL MCP tools, graph materialization and OS scheduling remain outside this guarantee.
