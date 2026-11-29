@@ -89,3 +89,7 @@ cannot satisfy a contract. Duplicate or contradictory assertions are denied.
 Legacy `qualify` remains a declared-site/test-inventory gate, not semantic
 verification. The new gate verifies declared assertion evidence, not the
 truth of producer claims, the adequacy of the assertion, or full G8.
+
+## Local web console (preview)
+
+`atto coverage serve --port 7401` launches an embedded, loopback-only console. Set ATTO_WEB_TOKEN to a fresh cryptographically random base64url secret (32–128 characters), then enter it in the UI. No external assets, shell, Node or JIT required to serve. The web POST endpoints accept a JSON string for /api/query and null for /api/schema, with exact Host/Origin and Bearer checks. CLI and stdio MCP atto_query use the same typed AQL service. No arbitrary SQL via AQL. The server is single-request-at-a-time; HTTP MCP, query CPU/SQLite deadlines and limits on intermediate graph materialization remain outstanding. Token format does not prove entropy. Not production-qualified until real Rust and socket tests run. No guest linkage.
