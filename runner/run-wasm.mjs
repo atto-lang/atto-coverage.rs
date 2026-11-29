@@ -19,8 +19,75 @@ if (rawInputs !== undefined) {
     throw Error('invalid canonical i64 scalar inputs');
   }
 }
+// Narrow classic-Wasm signature admission. Call only after engine validation.
+// This checks the exported, defined main type, not merely JS argument coercion.
+function requireScalarAbi(bytes, arity) {
+  if (!Number.isInteger(arity) || arity < 0 || arity > 16 || bytes.length < 8)
+    throw Error('invalid scalar ABI request');
+  let pos = 8, end = bytes.length;
+  const fail = () => { throw Error('unsupported or mismatched scalar Wasm ABI'); };
+  function byte() { if (pos >= end) fail(); return bytes[pos++]; }
+  function u32() {
+    let n = 0;
+    for (let i = 0; i < 5; i++) {
+      const b = byte();
+      if (i === 4 && b > 15) fail();
+      n += (b & 127) * 2 ** (7 * i);
+      if (!(b & 128)) return n;
+    }
+    fail();
+  }
+  function count(limit) { const n = u32(); if (n > limit) fail(); return n; }
+  function name() {
+    const n = u32(); if (n > end - pos) fail();
+    const out = bytes.subarray(pos, pos + n); pos += n; return out;
+  }
+  const types = [], imported = [], defined = [];
+  let main = null;
+  const seen = new Set();
+  while (pos < bytes.length) {
+    end = bytes.length;
+    const id = byte(), len = u32();
+    if (len > end - pos) fail();
+    end = pos + len;
+    if (![1, 2, 3, 7].includes(id)) { pos = end; continue; }
+    if (seen.has(id)) fail(); seen.add(id);
+    const n = count(100000);
+    for (let i = 0; i < n; i++) {
+      if (id === 1) {
+        if (byte() !== 0x60) fail();
+        const p = count(1024); let allI64 = true;
+        for (let j = 0; j < p; j++) {
+          const t = byte(); if (![0x7f,0x7e,0x7d,0x7c,0x7b,0x70,0x6f].includes(t)) fail();
+          allI64 = allI64 && t === 0x7e;
+        }
+        const r = count(1024); let resultI64 = r === 1;
+        for (let j = 0; j < r; j++) {
+          const t = byte(); if (![0x7f,0x7e,0x7d,0x7c,0x7b,0x70,0x6f].includes(t)) fail();
+          resultI64 = resultI64 && t === 0x7e;
+        }
+        types.push({ p, allI64, resultI64 });
+      } else if (id === 2) {
+        name(); name(); if (byte() !== 0) fail(); imported.push(u32());
+      } else if (id === 3) {
+        defined.push(u32());
+      } else {
+        const key = name(), kind = byte(), index = u32();
+        if (key.length === 4 && key[0] === 109 && key[1] === 97 && key[2] === 105 && key[3] === 110) {
+          if (kind !== 0 || main !== null) fail(); main = index;
+        }
+      }
+    }
+    if (pos !== end) fail();
+  }
+  if (main === null || main < imported.length || main - imported.length >= defined.length) fail();
+  const t = types[defined[main - imported.length]];
+  if (!t || t.p !== arity || !t.allI64 || !t.resultI64) fail();
+}
+
 function guest(bytes, maxOutput, maxCounters, scalarInputs) {
   const mod = new WebAssembly.Module(bytes);
+  if (scalarInputs !== null) requireScalarAbi(bytes, scalarInputs.length);
   let mem, outputBytes = 0, outputExceeded = false;
   const out = [];
   function append(s) {
@@ -90,6 +157,7 @@ function guest(bytes, maxOutput, maxCounters, scalarInputs) {
   return { ret, trap, panic, stdout: out.join(''), counters };
 }
 const source = `import { parentPort, workerData } from 'node:worker_threads';
+const requireScalarAbi = (${requireScalarAbi.toString()});
 try { parentPort.postMessage({ok: (${guest.toString()})(workerData.bytes, workerData.maxOutput, workerData.maxCounters, workerData.scalarInputs)}); }
 catch(e) { parentPort.postMessage({error: String(e?.message || e).slice(0,200)}); }`;
 const worker = new Worker(new URL('data:text/javascript,' + encodeURIComponent(source)), {

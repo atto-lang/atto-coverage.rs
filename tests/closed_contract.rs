@@ -71,7 +71,7 @@ fn scalar_contract_binds_ordered_inputs(){
         kind:"function".into(),symbol:"main".into(),file:"fixture.atto".into(),line:1,column:1}]};
     let suite=dir.join("suite.json");
     let make=|inputs:Vec<&str>,ret:&str|serde_json::to_vec(&serde_json::json!({
-        "schema":"atto-scalar-artifact-contract-v1","map_id":map.id().unwrap(),
+        "schema":"atto-scalar-artifact-contract-v2","map_id":map.id().unwrap(),
         "artifact_sha256":map.build.artifact_sha256,"source_tree":map.build.source_tree,
         "tests":[{"test_id":"subtract","inputs_i64":inputs,"expected_return":ret,
             "expected_stdout":"","required_hit_sites":["main"]}]

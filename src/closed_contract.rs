@@ -29,8 +29,8 @@ pub struct ClosedSuite {
 fn hash(bytes:&[u8])->String {format!("{:x}",Sha256::digest(bytes))}
 fn test_hash(suite:&ClosedSuite,test:&ClosedTest)->Result<String>{
     let mut h=Sha256::new();
-    if suite.schema=="atto-scalar-artifact-contract-v1"{
-        h.update(b"atto-scalar-artifact-contract-test-v1\n");
+    if suite.schema=="atto-scalar-artifact-contract-v2"{
+        h.update(b"atto-scalar-artifact-contract-test-v2\n");
     }else{h.update(b"atto-closed-artifact-contract-test-v1\n");}
     h.update(serde_json::to_vec(&(&suite.map_id,&suite.artifact_sha256,&suite.source_tree,test))?);
     Ok(format!("{:x}",h.finalize()))
@@ -40,7 +40,7 @@ fn load(map:&Map,path:&Path,pinned:&str)->Result<(ClosedSuite,BoundPolicy)>{
     std::fs::File::open(path)?.take((MAX_SUITE+1) as u64).read_to_end(&mut bytes)?;
     if bytes.len()>MAX_SUITE||!sha256(pinned)||hash(&bytes)!=pinned{return deny("closed suite byte digest mismatch or budget exceeded");}
     let s:ClosedSuite=serde_json::from_slice(&bytes)?;
-    let scalar=s.schema=="atto-scalar-artifact-contract-v1";
+    let scalar=s.schema=="atto-scalar-artifact-contract-v2";
     if (!scalar&&s.schema!="atto-closed-artifact-contract-v1")||s.map_id!=map.id()?||
         s.artifact_sha256!=map.build.artifact_sha256||s.source_tree!=map.build.source_tree||
         !matches!(s.source_tree.len(),40|64)||!s.source_tree.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))||
@@ -68,7 +68,7 @@ fn load(map:&Map,path:&Path,pinned:&str)->Result<(ClosedSuite,BoundPolicy)>{
     }
     expected.sort_by(|a,b|a.test_id.cmp(&b.test_id));
     let mut h=Sha256::new();
-    if scalar{h.update(b"atto-scalar-artifact-contract-suite-v1\n");}
+    if scalar{h.update(b"atto-scalar-artifact-contract-suite-v2\n");}
     else{h.update(b"atto-closed-artifact-contract-suite-v1\n");}
     h.update(&bytes);
     let p=BoundPolicy{version:VERSION,map_id:s.map_id.clone(),source_tree:s.source_tree.clone(),
@@ -108,7 +108,7 @@ pub fn run(db:&Path,map:&Map,wasm:&Path,suite:&Path,pinned:&str,test_id:&str,nod
     let mut store=Store::open(db)?;
     store.import_map(map)?;
     store.import_bound_run(&receipt)?;
-    Ok(json!({"schema":if t.inputs_i64.is_some(){"atto-scalar-artifact-contract-run-v1"}else{"atto-closed-artifact-contract-run-v1"},"receipt":receipt,
+    Ok(json!({"schema":if t.inputs_i64.is_some(){"atto-scalar-artifact-contract-run-v2"}else{"atto-closed-artifact-contract-run-v1"},"receipt":receipt,
         "supplied_i64_inputs":t.inputs_i64,
         "suite_sha256":pinned,"contract_passed":pass,"observed_return":o.ret,"observed_stdout":o.stdout,
         "trap":o.trap,"merge_eligible":false,"scope":"artifact return/stdout/required-hit contract; explicit scalar inputs passed only for scalar profile; trusted local runner, source-to-artifact provenance, arbitrary file input consumption and full ABI attestation not established"}))
