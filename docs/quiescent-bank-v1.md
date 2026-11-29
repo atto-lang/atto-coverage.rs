@@ -25,3 +25,11 @@ LLVM runtime instrumentation. The bounded abstract publication model explores
 set models the assumed acquire/release chain; it does not independently model
 all behaviors of the C++/Rust memory models. A model checker such as Loom or
 GenMC and real compiler/scheduler integration remain required. No full G8 claim.
+
+The additional finite packed-state refinement checks reduced 1/2/3-bit admission
+counts, three/four single-use writers, zero/one/two hits before retirement,
+and one saturating counter. It explores 9,858 states and 49,240 transitions,
+including full-count refusal and pending output preservation, and detects
+seven deliberate mutations. This is an abstract atomic transition check,
+not an exhaustive 32-bit implementation or memory-ordering proof. Rust tests
+also cover leaked leases, zero-site banks and repeated snapshots.
