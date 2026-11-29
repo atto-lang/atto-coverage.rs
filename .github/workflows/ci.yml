@@ -23,6 +23,7 @@ jobs:
           node tests/web_browser.test.js
           python3 formal/counter_quiescence_model.py
           python3 formal/quiescent_bank_model.py
+          node formal/quiescent_packed_refinement.mjs
       - name: Native quiescent-bank reference (not guest)
         run: |
           for cxx in g++ clang++; do
