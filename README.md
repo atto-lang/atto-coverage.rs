@@ -75,3 +75,19 @@ multiple receipts per test, and any failed or incomplete receipt fail the gate.
 Use a fresh evidence database for each qualification attempt. This is not a
 proof of compiler map completeness, test assertions or producer authenticity.
 A passing policy gate still reports `g8_certified: false`.
+
+## Compiler producer interface (v1)
+
+    atto coverage plan-probes inventory.json
+    atto coverage verify-map inventory.json lowered-map.json
+
+The inventory is generated from typed pre-optimization IR. It contains
+version, source_tree, compiler_sha256, config_sha256, backend, target and sites
+(with the same fields as the map). It does not contain an artifact hash yet.
+The plan assigns dense ordinals by semantic ID, independent of visitation order.
+The independently emitted post-lowering map must exactly match this plan and
+build identities and include the final artifact SHA-256. Missing, extra,
+reordered or altered obligations fail, including error and cleanup edges.
+The verify command checks structural agreement only; it does not inspect
+machine code, authenticate producer claims, or certify G8.
+See [compiler contract](docs/compiler-instrumentation.md).
