@@ -146,6 +146,43 @@ pub(crate) fn verify_receipt_consistency(conn: &Connection, id: &str) -> Result<
     Ok(())
 }
 
+// Idempotent replay must be exact even when a database was damaged outside
+// the importer. Assertion ordering is already bound by the saved fingerprint;
+// compare the relational assertion set independently of row order.
+fn verify_replayed_run(conn: &Connection, run: &Run) -> Result<()> {
+    let header: (String, String, bool, bool, String) = conn.query_row(
+        "SELECT map_id,test_id,complete,passed,lost_events FROM cov_runs WHERE run_id=?1",
+        [&run.run_id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)))?;
+    if header != (run.map_id.clone(), run.test_id.clone(), run.complete, run.passed, run.lost_events.to_string()) {
+        return deny("replayed run header differs from materialized receipt");
+    }
+    let mut stmt = conn.prepare("SELECT map_id,ordinal,count FROM cov_hits WHERE run_id=?1 ORDER BY ordinal")?;
+    let mut rows = stmt.query([&run.run_id])?;
+    for (i, n) in run.hits.iter().enumerate().filter(|(_, n)| **n != 0) {
+        let row = rows.next()?.ok_or("missing materialized hit")?;
+        if row.get::<_,String>(0)? != run.map_id || row.get::<_,i64>(1)? != i as i64 || row.get::<_,u32>(2)? != *n {
+            return deny("replayed run hit differs from materialized receipt");
+        }
+    }
+    if rows.next()?.is_some() { return deny("unexpected materialized hit"); }
+    drop(rows);
+    drop(stmt);
+    let expected: std::collections::BTreeSet<_> = run.assertions.iter()
+        .map(|a| (a.ordinal, a.contract_id.clone(), a.passed)).collect();
+    let mut stmt = conn.prepare("SELECT map_id,ordinal,contract_id,passed FROM cov_assertions WHERE run_id=?1")?;
+    let mut rows = stmt.query([&run.run_id])?;
+    let mut actual = std::collections::BTreeSet::new();
+    while let Some(row) = rows.next()? {
+        if row.get::<_,String>(0)? != run.map_id ||
+            !actual.insert((row.get::<_,u32>(1)?,row.get::<_,String>(2)?,row.get::<_,bool>(3)?)) ||
+            actual.len() > expected.len() {
+            return deny("unexpected or duplicate materialized assertion");
+        }
+    }
+    if actual != expected { return deny("replayed run assertions differ from materialized receipt"); }
+    Ok(())
+}
+
 const SCHEMA: &str = include_str!("schema.sql");
 pub struct Store { conn: Connection }
 impl Store {
@@ -217,6 +254,9 @@ impl Store {
         let existing: Option<String> = tx.query_row("SELECT fingerprint FROM cov_runs WHERE run_id=?1", [&run.run_id], |r| r.get(0)).optional()?;
         if let Some(old) = existing {
             if old != fingerprint { return deny("conflicting run ID"); }
+            // A matching saved fingerprint alone does not establish that the
+            // materialized rows still describe the submitted receipt.
+            verify_replayed_run(&tx, run)?;
         } else {
             tx.execute("INSERT INTO cov_runs VALUES (?1,?2,?3,?4,?5,?6,?7)",
                 params![run.run_id,run.map_id,run.test_id,run.complete,run.passed,run.lost_events.to_string(),fingerprint])?;
