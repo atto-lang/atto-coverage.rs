@@ -10,6 +10,7 @@ jobs:
       - name: Bounded evidence models
         run: |
           python3 formal/qualification_model.py
+          python3 formal/host_watchdog_model.py
           python3 formal/assertions_model.py
           node formal/wasm_probe_model.js
           python3 formal/query_budget_model.py

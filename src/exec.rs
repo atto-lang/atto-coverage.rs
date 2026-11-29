@@ -25,7 +25,94 @@ pub struct ExecOutcome { pub run: Run, pub stdout: String, pub ret: Option<Strin
 
 fn hex(bytes: &[u8]) -> String { format!("{:x}", Sha256::digest(bytes)) }
 
+const MAX_RECEIPT: usize = 18 * 1024 * 1024 + 1;
+const MAX_DIAGNOSTIC: usize = 64 * 1024;
+
+enum PipeEvent {
+    Input(std::io::Result<()>),
+    Output(std::io::Result<Vec<u8>>),
+    Diagnostic(std::io::Result<Vec<u8>>),
+}
+
+fn bounded_read(pipe: impl Read, max: usize) -> std::io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    pipe.take((max + 1) as u64).read_to_end(&mut bytes)?;
+    if bytes.len() > max {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "runner pipe budget exceeded"));
+    }
+    Ok(bytes)
+}
+
+// Drain stdout/stderr concurrently with sending the exact artifact. The parent
+// deadline includes Node startup and all pipe traffic; it is independent of
+// the guest worker timer. The trusted runner does not spawn descendants.
+fn bounded_child(mut cmd: Command, bytes: Vec<u8>, timeout: std::time::Duration) -> Result<Vec<u8>> {
+    use std::sync::mpsc;
+    use std::time::{Instant, Duration};
+    let deadline = Instant::now() + timeout;
+    let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let result = (|| -> Result<Vec<u8>> {
+        let mut stdin = child.stdin.take().ok_or("missing runner stdin")?;
+        let stdout = child.stdout.take().ok_or("missing runner stdout")?;
+        let stderr = child.stderr.take().ok_or("missing runner stderr")?;
+        let (tx, rx) = mpsc::channel();
+        let input_tx = tx.clone();
+        std::thread::Builder::new().spawn(move || {
+            let result = stdin.write_all(&bytes);
+            drop(stdin);
+            let _ = input_tx.send(PipeEvent::Input(result));
+        })?;
+        let output_tx = tx.clone();
+        std::thread::Builder::new().spawn(move || {
+            let _ = output_tx.send(PipeEvent::Output(bounded_read(stdout, MAX_RECEIPT)));
+        })?;
+        std::thread::Builder::new().spawn(move || {
+            let _ = tx.send(PipeEvent::Diagnostic(bounded_read(stderr, MAX_DIAGNOSTIC)));
+        })?;
+        let mut input_done = false;
+        let mut output = None;
+        let mut diagnostic = None;
+        let mut status = None;
+        loop {
+            if Instant::now() >= deadline {
+                return Err("host runner deadline exceeded; no evidence recorded".into());
+            }
+            if status.is_none() { status = child.try_wait()?; }
+            if let Some(exit) = status {
+                if !exit.success() {
+                    return Err(format!("runner failed (exit {:?}); no evidence recorded",exit.code()).into());
+                }
+                if input_done && diagnostic.is_some() {
+                    if let Some(bytes) = output.take() { return Ok(bytes); }
+                }
+            }
+            match rx.recv_timeout(Duration::from_millis(10)) {
+                Ok(PipeEvent::Input(r)) => { r?; input_done = true; }
+                Ok(PipeEvent::Output(r)) => output = Some(r?),
+                Ok(PipeEvent::Diagnostic(r)) => diagnostic = Some(r?),
+                Err(mpsc::RecvTimeoutError::Timeout) => {},
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    if !input_done || output.is_none() || diagnostic.is_none() {
+                        return Err("runner pipe worker failed".into());
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+        }
+    })();
+    if result.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    result
+}
+
 pub fn execute(map: &Map, wasm: &Path, test_id: &str, node: &str) -> Result<ExecOutcome> {
+    // Reserve space for the separator and the full u128 timestamp.
+    // Reject invalid test identities before starting any guest process.
+    if !crate::valid_id(test_id) || test_id.len() > 472 {
+        return Err("invalid or oversized test ID".into());
+    }
     const MAX_ARTIFACT:u64=128*1024*1024;
     let mut bytes=Vec::new();
     std::fs::File::open(wasm)?.take(MAX_ARTIFACT+1).read_to_end(&mut bytes)?;
@@ -37,15 +124,10 @@ pub fn execute(map: &Map, wasm: &Path, test_id: &str, node: &str) -> Result<Exec
     let map_id = map.id()?;
     // The child consumes the same bytes we hashed, not a reopened filename.
     // No temporary script or guest path to replace between check and use.
-    let mut child=Command::new(node).args(["--input-type=module","-e",RUNNER])
-        .env_remove("NODE_OPTIONS")
-        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
-    let sent=child.stdin.take().ok_or("missing child stdin")?.write_all(&bytes);
-    let out=child.wait_with_output()?;
-    sent?;
-    if !out.status.success(){return Err(format!("runner failed (exit {:?}); no evidence recorded",out.status.code()).into());}
-    if out.stdout.len()>18*1024*1024+1{return Err("runner receipt budget exceeded".into());}
-    let v:Value=serde_json::from_slice(&out.stdout)?;
+    let mut cmd=Command::new(node);
+    cmd.args(["--input-type=module","-e",RUNNER]).env_remove("NODE_OPTIONS");
+    let output=bounded_child(cmd,bytes,std::time::Duration::from_secs(15))?;
+    let v:Value=serde_json::from_slice(&output)?;
     if v.get("unsupported").is_some(){return Err("unsupported runner import or export".into());}
     let counters: Vec<u64> = v["counters"].as_array().ok_or("runner output lacks counters")?
         .iter().map(|c| c.as_u64().ok_or("non-integer counter")).collect::<std::result::Result<_, _>>()?;
@@ -83,4 +165,27 @@ pub fn run_and_record(db: &Path, map: &Map, wasm: &Path, test_id: &str, node: &s
     Ok(json!({"map_id": map_id, "run_id": o.run.run_id, "test_id": o.run.test_id, "passed": o.run.passed,
         "complete": o.run.complete, "ret": o.ret, "trap": o.trap, "stdout": o.stdout,
         "sites_hit": o.run.hits.iter().filter(|h| **h > 0).count(), "sites": o.run.hits.len(), "summary": summary}))
+}
+
+#[cfg(test)]
+mod watchdog_tests {
+    use super::*;
+    use std::time::{Duration,Instant};
+    fn node(script:&str)->Command {
+        let mut c=Command::new("node");c.arg("-e").arg(script).env_remove("NODE_OPTIONS");c
+    }
+    #[test] fn stalled_host_and_full_input_pipe_are_bounded(){
+        let start=Instant::now();
+        let err=bounded_child(node("setInterval(()=>{},1000)"),vec![0;1024*1024],Duration::from_millis(500)).unwrap_err();
+        assert!(err.to_string().contains("deadline"),"{err}");
+        assert!(start.elapsed()<Duration::from_secs(5));
+    }
+    #[test] fn concurrent_pipes_and_output_cap(){
+        let script="process.stdin.resume(); process.stdin.on('end',()=>{process.stderr.write('diagnostic');process.stdout.write('ok')});";
+        assert_eq!(bounded_child(node(script),vec![0;1024*1024],Duration::from_secs(5)).unwrap(),b"ok");
+        let script="process.stdin.resume();process.stdin.on('end',()=>{process.stdout.write('x'.repeat(20*1024*1024))});";
+        assert!(bounded_child(node(script),vec![],Duration::from_secs(5)).is_err());
+        let script="process.stdin.resume();process.stdin.on('end',()=>{process.stderr.write('x'.repeat(65537))});";
+        assert!(bounded_child(node(script),vec![],Duration::from_secs(5)).is_err());
+    }
 }
