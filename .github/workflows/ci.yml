@@ -20,6 +20,7 @@ jobs:
             done
           done
           python3 formal/web_policy_model.py
+          node formal/aql_policy_model.mjs
           node tests/web_browser.test.js
           python3 formal/counter_quiescence_model.py
       - name: Bounded runner executable cases
