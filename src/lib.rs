@@ -143,6 +143,25 @@ pub(crate) fn verify_receipt_consistency(conn: &Connection, id: &str) -> Result<
               SELECT 1 FROM cov_assertions a WHERE a.run_id=r.run_id AND a.map_id=r.map_id AND a.passed=0))))",
         [id], |r| r.get(0))?;
     if inconsistent { return deny("contradictory materialized coverage receipt"); }
+    // SQLite INTEGER affinity does not forbid real-valued counts. Foreign
+    // keys may also have been disabled by another writer. Never qualify
+    // dangling or non-integral evidence simply because it joins a view.
+    let invalid_projection: bool = conn.query_row(
+        "SELECT EXISTS(
+           SELECT 1 FROM cov_hits h
+           LEFT JOIN cov_runs r ON r.run_id=h.run_id AND r.map_id=h.map_id
+           LEFT JOIN cov_sites s ON s.map_id=h.map_id AND s.ordinal=h.ordinal
+           WHERE h.map_id=?1 AND (r.run_id IS NULL OR s.ordinal IS NULL
+             OR typeof(h.ordinal)!='integer' OR typeof(h.count)!='integer'
+             OR h.count NOT BETWEEN 1 AND 4294967295)
+           UNION ALL
+           SELECT 1 FROM cov_assertions a
+           LEFT JOIN cov_hits h ON h.run_id=a.run_id AND h.map_id=a.map_id AND h.ordinal=a.ordinal
+           WHERE a.map_id=?1 AND (h.run_id IS NULL OR h.count=4294967295
+             OR typeof(a.ordinal)!='integer' OR typeof(a.passed)!='integer'
+             OR a.passed NOT IN (0,1)))",
+        [id], |r| r.get(0))?;
+    if invalid_projection { return deny("invalid persisted hit or assertion projection"); }
     Ok(())
 }
 
@@ -249,7 +268,7 @@ impl Store {
         }
         let fingerprint = digest(run)?;
         let tx = self.conn.transaction()?;
-        let n: i64 = tx.query_row("SELECT site_count FROM cov_maps WHERE map_id=?1", [&run.map_id], |r| r.get(0))?;
+        let n = verified_map(&tx, &run.map_id)?.sites.len() as i64;
         if n != run.hits.len() as i64 { return deny("counter count does not match map"); }
         let existing: Option<String> = tx.query_row("SELECT fingerprint FROM cov_runs WHERE run_id=?1", [&run.run_id], |r| r.get(0)).optional()?;
         if let Some(old) = existing {
