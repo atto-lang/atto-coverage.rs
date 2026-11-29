@@ -30,14 +30,20 @@ fn read_sites(db: &Connection, id: &str, m: &Map) -> Result<(bool, BTreeMap<Stri
     let eligible: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM cov_runs WHERE map_id=?1 AND complete=1 AND passed=1 AND lost_events='0')",
         [id], |r| r.get(0))?;
-    let mut stmt = db.prepare("SELECT ordinal,semantic_id,kind,symbol,covered FROM cov_index_sites_v1 WHERE map_id=?1 ORDER BY ordinal LIMIT 100001")?;
-    let rows = stmt.query_map([id], |r| Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,bool>(4)?)))?
+    let (count,backend,target,tree):(i64,String,String,String)=db.query_row(
+        "SELECT site_count,backend,target,source_tree FROM cov_maps WHERE map_id=?1",[id],
+        |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
+    if count!=m.sites.len() as i64 || backend!=m.build.backend || target!=m.build.target || tree!=m.build.source_tree {
+        return Err("normalized map metadata mismatch".into());
+    }
+    let mut stmt = db.prepare(include_str!("candidate_site_rows.sql"))?;
+    let rows = stmt.query_map([id], |r| Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,u32>(5)?,r.get::<_,u32>(6)?,r.get::<_,bool>(7)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     if rows.len() != m.sites.len() { return Err("map/site count mismatch".into()); }
     let mut out = BTreeMap::new();
-    for (i,(ordinal,key,kind,symbol,observed)) in rows.into_iter().enumerate() {
+    for (i,(ordinal,key,kind,symbol,file,line,column,observed)) in rows.into_iter().enumerate() {
         let s = &m.sites[i];
-        if ordinal != i as i64 || key != s.semantic_id || kind != s.kind || symbol != s.symbol || (observed && !eligible) {
+        if ordinal != i as i64 || key != s.semantic_id || kind != s.kind || symbol != s.symbol || file != s.file || line != s.line || column != s.column || (observed && !eligible) {
             return Err("map/site identity mismatch".into());
         }
         out.insert(key,SiteEvidence{kind,symbol,observed});
@@ -79,8 +85,13 @@ fn delta(b: &BTreeMap<String,SiteEvidence>, h: &BTreeMap<String,SiteEvidence>, b
     }).collect()
 }
 pub fn analyze(db: &Connection, a: &[String]) -> Result<Value> {
-    if a.len()!=6 { return Err("expected BASE_MAP HEAD_MAP BASE_TREE HEAD_TREE BASE_MANIFEST HEAD_MANIFEST".into()); }
     let tx=db.unchecked_transaction()?;
+    let report=analyze_in(&tx,a)?;
+    tx.commit()?;
+    Ok(report)
+}
+fn analyze_in(tx:&rusqlite::Transaction<'_>, a:&[String])->Result<Value>{
+    if a.len()!=6 { return Err("expected BASE_MAP HEAD_MAP BASE_TREE HEAD_TREE BASE_MANIFEST HEAD_MANIFEST".into()); }
     let version:i64=tx.query_row("SELECT version FROM cov_schema WHERE singleton=1",[],|r|r.get(0))?;
     if version!=1 { return Err("unsupported coverage schema".into()); }
     let b=load(&tx,&a[0],&a[2],&a[4])?;
@@ -100,7 +111,6 @@ pub fn analyze(db: &Connection, a: &[String]) -> Result<Value> {
     for change in &mut changes {
         change["same_test_id_set_hit_loss"]=json!(comparable_ids && change["observed_hit_loss"]==true);
     }
-    tx.commit()?;
     Ok(json!({"schema":"atto-pr-coverage-delta-v1","base_map":a[0],"head_map":a[1],
         "base_tree":a[2],"head_tree":a[3],"base_manifest":a[4],"head_manifest":a[5],
         "backend":b.build.backend,"target":b.build.target,
@@ -304,5 +314,96 @@ mod priority_tests {
         req.source_tree="a".repeat(40);
         req.expected_tests.push("miss".into());
         assert!(prioritize_tests(&store.conn,&req).is_err());
+    }
+}
+
+
+/// One database snapshot, one candidate map, independently supplied policy.
+#[derive(Debug,serde::Deserialize,serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CandidateQualification {
+    pub version:u32,
+    pub base_map:String,
+    pub candidate_map:String,
+    pub base_tree:String,
+    pub candidate_tree:String,
+    pub base_manifest:String,
+    pub candidate_manifest:String,
+    pub policy:crate::bound_receipts::CombinedPolicy,
+}
+impl crate::Store {
+    pub fn qualify_candidate(&self,p:&CandidateQualification)->Result<Value>{
+        if p.version!=1 || p.policy.bound.map_id!=p.candidate_map ||
+            p.policy.bound.source_tree!=p.candidate_tree || p.policy.semantic.map_id!=p.candidate_map {
+            return Err("candidate policy map/tree mismatch".into());
+        }
+        self.with_query_budget(||{
+            let tx=self.conn.unchecked_transaction()?;
+            let args=[p.base_map.clone(),p.candidate_map.clone(),p.base_tree.clone(),
+                p.candidate_tree.clone(),p.base_manifest.clone(),p.candidate_manifest.clone()];
+            let delta=analyze_in(&tx,&args)?;
+            if delta["head_artifact_sha256"]!=p.policy.bound.artifact_sha256 {
+                return Err("candidate artifact mismatch".into());
+            }
+            let qualification=self.qualify_bound_semantic_in(&tx,&p.policy)?;
+            let passed=delta["head_has_eligible_run"]==true && qualification["declared_combined_gate"]==true;
+            let report=json!({"schema":"atto-pr-candidate-qualification-v1",
+                "candidate_map":p.candidate_map,"candidate_tree":p.candidate_tree,
+                "candidate_manifest":p.candidate_manifest,
+                "candidate_request_sha256":crate::digest(p)?,
+                "single_read_transaction":true,"declared_candidate_gate":passed,
+                "coverage_delta":delta,"qualification":qualification,
+                "g8_certified":false,"merge_eligible":false,
+                "scope":"one SQLite snapshot of declared map and content-bound semantic evidence; no authenticity, dependency completeness or merge authorization"});
+            tx.commit()?;
+            Ok(report)
+        })
+    }
+}
+
+#[cfg(test)]
+mod candidate_tests {
+    use super::*;
+    use crate::{Build,Site,Run,Store,Assertion};
+    use crate::bound_receipts::{Binding,BoundRun,BoundPolicy,CombinedPolicy,ExpectedTest,expected_tests_digest};
+    use crate::qualification::{QualificationPolicy,RequiredAssertion};
+    #[test]
+    fn candidate_only_gate_and_normalized_site_identity(){
+        let mut store=Store::open(Path::new(":memory:")).unwrap();
+        let make=|tree:&str,manifest:&str| Map{version:1,build:Build{source_tree:tree.into(),
+            artifact_sha256:"a".repeat(64),compiler_sha256:"b".repeat(64),config_sha256:"c".repeat(64),
+            static_manifest_sha256:Some(manifest.into()),backend:"rs".into(),target:"wasm32".into()},
+            sites:vec![Site{semantic_id:"cleanup".into(),kind:"cleanup".into(),symbol:"main".into(),
+                file:"main.atto".into(),line:1,column:1}]};
+        let bt="1".repeat(40);let mt="2".repeat(40);let bm="3".repeat(64);let mm="4".repeat(64);
+        let base=store.import_map(&make(&bt,&bm)).unwrap();
+        let candidate=store.import_map(&make(&mt,&mm)).unwrap();
+        let tests=vec![ExpectedTest{test_id:"t".into(),test_sha256:"e".repeat(64)}];
+        let mut req=CandidateQualification{version:1,base_map:base.clone(),candidate_map:candidate.clone(),
+            base_tree:bt,candidate_tree:mt.clone(),base_manifest:bm,candidate_manifest:mm,
+            policy:CombinedPolicy{version:1,bound:BoundPolicy{version:1,map_id:candidate.clone(),source_tree:mt,
+                inventory_sha256:"f".repeat(64),artifact_sha256:"a".repeat(64),
+                expected_tests_sha256:expected_tests_digest(&tests).unwrap(),expected_tests:tests},
+                semantic:QualificationPolicy{version:1,map_id:candidate.clone(),expected_tests:vec!["t".into()],
+                    required_kinds:vec!["cleanup".into()],required_assertions:vec![RequiredAssertion{
+                        semantic_id:"cleanup".into(),test_id:"t".into(),contract_id:"released".into()}]}}};
+        let mut receipt=BoundRun{run:Run{version:1,run_id:"base".into(),map_id:base,test_id:"t".into(),
+            complete:true,passed:true,lost_events:0,hits:vec![1],assertions:vec![Assertion{
+                ordinal:0,contract_id:"released".into(),passed:true}]},
+            binding:Binding{test_sha256:"e".repeat(64),inventory_sha256:"f".repeat(64),artifact_sha256:"a".repeat(64)}};
+        store.import_bound_run(&receipt).unwrap();
+        assert_eq!(store.qualify_candidate(&req).unwrap()["declared_candidate_gate"],false);
+        receipt.run.run_id="candidate".into();receipt.run.map_id=candidate.clone();
+        store.import_bound_run(&receipt).unwrap();
+        let report=store.qualify_candidate(&req).unwrap();
+        assert_eq!(report["declared_candidate_gate"],true);
+        assert_eq!(report["single_read_transaction"],true);
+        assert_eq!(report["merge_eligible"],false);
+        req.policy.bound.source_tree="0".repeat(40);
+        assert!(store.qualify_candidate(&req).is_err());
+        req.policy.bound.source_tree=req.candidate_tree.clone();
+        store.conn.execute("UPDATE cov_sites SET column_no=2 WHERE map_id=?1",[candidate]).unwrap();
+        assert!(store.qualify_candidate(&req).is_err());
+        assert!(store.conn.is_autocommit());
     }
 }
