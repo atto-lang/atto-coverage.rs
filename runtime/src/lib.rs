@@ -361,6 +361,62 @@ mod quiescent_tests {
         assert_eq!(prefixes, 2788);
     }
 
+    // Unlike the seal-before-retire race, this exercises the retirement
+    // RMW -> seal RMW -> snapshot Acquire chain. The observer only polls
+    // the packed state with Relaxed loads and does not join either writer
+    // until after checking the snapshot. The gate points observer->writers.
+    // This is a native regression, not an exhaustive weak-memory proof.
+    #[test]
+    fn retired_writers_publish_through_later_seal_before_join() {
+        use self::std::thread;
+        use self::std::time::{Duration, Instant};
+        for _ in 0..32 {
+            let bank = QuiescentBank::<3>::new();
+            let go = AtomicU32::new(0);
+            thread::scope(|scope| {
+                for i in 0..2 {
+                    let bank = &bank;
+                    let go = &go;
+                    scope.spawn(move || {
+                        let writer = bank.admit().expect("open bank");
+                        let deadline = Instant::now() + Duration::from_secs(10);
+                        while go.load(Ordering::Acquire) == 0 {
+                            assert!(Instant::now() < deadline, "writer gate timeout");
+                            thread::yield_now();
+                        }
+                        for _ in 0..64 {
+                            writer.hit::<0>();
+                            if i == 0 { writer.hit::<1>(); } else { writer.hit::<2>(); }
+                        }
+                        drop(writer);
+                    });
+                }
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while bank.state.load(Ordering::Relaxed) != 2 {
+                    if Instant::now() >= deadline {
+                        go.store(1, Ordering::Release);
+                        panic!("writer admission timeout");
+                    }
+                    thread::yield_now();
+                }
+                go.store(1, Ordering::Release);
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while bank.state.load(Ordering::Relaxed) != 0 {
+                    assert!(Instant::now() < deadline, "writer retirement timeout");
+                    thread::yield_now();
+                }
+                let mut out = [71; 3];
+                assert_eq!(bank.try_snapshot(&mut out), Snapshot::Pending);
+                assert_eq!(out, [71; 3]);
+                bank.seal();
+                bank.seal();
+                assert_eq!(bank.try_snapshot(&mut out), Snapshot::Complete);
+                assert_eq!(out, [128, 64, 64]);
+                assert!(bank.admit().is_none());
+            });
+        }
+    }
+
     #[test]
     fn concurrent_writers_publish_before_join() {
         use self::std::sync::Barrier;
