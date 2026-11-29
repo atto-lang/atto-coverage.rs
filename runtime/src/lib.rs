@@ -302,3 +302,6 @@ mod quiescent_tests {
         }
     }
 }
+
+/// Exact sealed-cohort aggregation; no allocation or guest GC dependency.
+pub mod actor_aggregate;
