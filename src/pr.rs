@@ -171,3 +171,138 @@ mod tests {
         assert!(analyze(&store.conn,&stale).is_err());
     }
 }
+
+
+/// Operator-supplied expected test inventory and exact historical map identity.
+/// Site keys must be obtained from an independently checked static/map join.
+#[derive(Debug, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct TestPriorityRequest {
+    pub map_id: String,
+    pub source_tree: String,
+    pub static_manifest_sha256: String,
+    pub expected_tests: Vec<String>,
+    pub affected_sites: Vec<String>,
+}
+const MAX_PRIORITY_IDS: usize = 4096;
+const MAX_PRIORITY_PAIRS: usize = 200_000;
+
+fn priority_ids(ids: &[String], allow_empty: bool) -> Result<BTreeSet<String>> {
+    if ids.len() > MAX_PRIORITY_IDS || (!allow_empty && ids.is_empty()) {
+        return Err("invalid priority inventory size".into());
+    }
+    let mut set = BTreeSet::new();
+    for id in ids {
+        if !crate::valid_id(id) || !set.insert(id.clone()) {
+            return Err("invalid or duplicate priority identity".into());
+        }
+    }
+    Ok(set)
+}
+
+/// Read-only scheduling advice, never permission to omit any expected test.
+/// Failed/incomplete/duplicate receipts take precedence over historical hits.
+pub fn prioritize_tests(db: &Connection, request: &TestPriorityRequest) -> Result<Value> {
+    let expected = priority_ids(&request.expected_tests, false)?;
+    let affected = priority_ids(&request.affected_sites, true)?;
+    if request.source_tree.bytes().all(|b|b==b'0') {return Err("zero tree identity".into());}
+    let tx = db.unchecked_transaction()?;
+    let version:i64=tx.query_row("SELECT version FROM cov_schema WHERE singleton=1", [], |r|r.get(0))?;
+    if version!=1 { return Err("unsupported coverage schema".into()); }
+    let map=load(&tx,&request.map_id,&request.source_tree,&request.static_manifest_sha256)?;
+    // Verify the persisted site identity/ordinal mapping against canonical map.
+    let (_, declared)=read_sites(&tx,&request.map_id,&map)?;
+    let unknown_sites: Vec<_>=affected.iter().filter(|id|!declared.contains_key(*id)).cloned().collect();
+    let ordinals:BTreeSet<i64>=map.sites.iter().enumerate()
+        .filter(|(_,site)|affected.contains(&site.semantic_id)).map(|(i,_)|i as i64).collect();
+    let receipts = {
+        let mut q=tx.prepare("SELECT test_id, COUNT(*), SUM(CASE WHEN complete=1 AND passed=1 AND lost_events='0' AND NOT EXISTS (SELECT 1 FROM cov_hits h WHERE h.run_id=cov_runs.run_id AND h.map_id=cov_runs.map_id AND h.count=4294967295) THEN 1 ELSE 0 END) FROM cov_runs WHERE map_id=?1 GROUP BY test_id ORDER BY test_id LIMIT 100001")?;
+        let rows=q.query_map([&request.map_id],|r|Ok((r.get::<_,String>(0)?,(r.get::<_,i64>(1)?,r.get::<_,i64>(2)?))))?
+            .collect::<rusqlite::Result<BTreeMap<_,_>>>()?;
+        if rows.len()>MAX_SITES {return Err("receipt inventory budget exceeded".into());}
+        rows
+    };
+    let mut hits:BTreeMap<String,BTreeSet<i64>>=BTreeMap::new();
+    {
+        let mut q=tx.prepare("SELECT DISTINCT test_id,ordinal FROM cov_eligible_hits WHERE map_id=?1 ORDER BY test_id,ordinal LIMIT 200001")?;
+        let mut rows=q.query([&request.map_id])?;
+        let mut pairs=0usize;
+        while let Some(row)=rows.next()? {
+            pairs+=1;
+            if pairs>MAX_PRIORITY_PAIRS {return Err("historical test/site pair budget exceeded".into());}
+            let test:String=row.get(0)?;
+            let ordinal:i64=row.get(1)?;
+            if ordinal<0 || ordinal as usize>=map.sites.len() {return Err("invalid hit ordinal".into());}
+            if expected.contains(&test) && receipts.get(&test)==Some(&(1,1)) && ordinals.contains(&ordinal) {
+                hits.entry(test).or_default().insert(ordinal);
+            }
+        }
+    }
+    let mut order:Vec<_>=expected.iter().map(|test|{
+        let count=hits.get(test).map_or(0,BTreeSet::len);
+        let tier=if receipts.get(test)!=Some(&(1,1)) {0}
+            else if count>0 {1} else {2};
+        (tier,std::cmp::Reverse(count),test.clone())
+    }).collect();
+    order.sort();
+    let seen:BTreeSet<i64>=hits.values().flat_map(|s|s.iter().copied()).collect();
+    let unobserved_sites:Vec<_>=ordinals.difference(&seen)
+        .map(|i|map.sites[*i as usize].semantic_id.clone()).collect();
+    let unexpected_tests:Vec<_>=receipts.keys().filter(|t|!expected.contains(*t)).cloned().collect();
+    let ordered_tests:Vec<_>=order.into_iter().map(|(tier,std::cmp::Reverse(count),test)|json!({
+        "test_id":test,"historical_affected_site_count":count,
+        "reason":match tier {0=>"missing_or_invalid_receipt",1=>"historical_affected_site_hit",_=>"no_eligible_affected_site_hit"}
+    })).collect();
+    let inventory_sha256=crate::digest(&expected)?;
+    let affected_sites_sha256=crate::digest(&affected)?;
+    let report=json!({"schema":"atto-pr-test-priority-v1","map_id":request.map_id,
+        "source_tree":request.source_tree,"static_manifest_sha256":request.static_manifest_sha256,
+        "expected_test_ids_sha256":inventory_sha256,"affected_sites_sha256":affected_sites_sha256,"ordered_tests":ordered_tests,
+        "unknown_affected_sites":unknown_sites,"affected_sites_without_eligible_expected_test":unobserved_sites,
+        "unexpected_historical_test_ids":unexpected_tests,"full_inventory_required":true,
+        "can_skip_tests":false,"merge_eligible":false,
+        "scope":"historical declared hits only; not fresh execution, test content identity, semantic correspondence or dependency completeness"});
+    tx.commit()?;
+    Ok(report)
+}
+
+pub fn prioritize_file(path:&Path, request:&TestPriorityRequest)->Result<Value>{
+    let store=crate::Store::read_only(path)?;
+    store.with_query_budget(||prioritize_tests(&store.conn,request))
+}
+
+#[cfg(test)]
+mod priority_tests {
+    use super::*;
+    use crate::{Build,Site,Run,Store};
+    #[test]
+    fn priority_preserves_all_expected_tests_and_rejects_stale_identity(){
+        let mut store=Store::open(Path::new(":memory:")).unwrap();
+        let map=Map{version:1,build:Build{source_tree:"a".repeat(40),
+            artifact_sha256:"b".repeat(64),compiler_sha256:"c".repeat(64),config_sha256:"d".repeat(64),
+            static_manifest_sha256:Some("e".repeat(64)),backend:"rs".into(),target:"wasm32".into()},
+            sites:vec![Site{semantic_id:"site".into(),kind:"region".into(),symbol:"f".into(),
+                file:"src/f.atto".into(),line:1,column:1}]};
+        let id=store.import_map(&map).unwrap();
+        for (run_id,test_id,passed,hit) in [("r1","hit",true,1),("r2","miss",true,0),
+            ("r3","retry",false,1),("r4","retry",true,1),("r5","unexpected",true,1)] {
+            store.import_run(&Run{version:1,run_id:run_id.into(),map_id:id.clone(),test_id:test_id.into(),
+                complete:true,passed,lost_events:0,hits:vec![hit],assertions:vec![]}).unwrap();
+        }
+        let mut req=TestPriorityRequest{map_id:id,source_tree:"a".repeat(40),
+            static_manifest_sha256:"e".repeat(64),expected_tests:["miss","missing","retry","hit"].map(str::to_owned).to_vec(),
+            affected_sites:vec!["site".into(),"unknown".into()]};
+        let report=prioritize_tests(&store.conn,&req).unwrap();
+        let ids:Vec<_>=report["ordered_tests"].as_array().unwrap().iter().map(|x|x["test_id"].as_str().unwrap()).collect();
+        assert_eq!(ids,vec!["missing","retry","hit","miss"]);
+        assert_eq!(report["ordered_tests"][1]["historical_affected_site_count"],0);
+        assert_eq!(report["unknown_affected_sites"],json!(["unknown"]));
+        assert_eq!(report["unexpected_historical_test_ids"],json!(["unexpected"]));
+        assert_eq!(report["can_skip_tests"],false);
+        req.source_tree="f".repeat(40);
+        assert!(prioritize_tests(&store.conn,&req).is_err());
+        req.source_tree="a".repeat(40);
+        req.expected_tests.push("miss".into());
+        assert!(prioritize_tests(&store.conn,&req).is_err());
+    }
+}
