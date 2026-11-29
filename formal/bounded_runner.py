@@ -13,7 +13,7 @@ def s(n):
 def name(x): b=x.encode();return u(len(b))+b
 def sec(i,b):return bytes([i])+u(len(b))+b
 def vec(xs):return u(len(xs))+b''.join(xs)
-def wasm(counters=(),body=b'\x41\x2a',imp=None,main=True,start=False,panic=0,memory=False,locals_=b'\x00'):
+def wasm(counters=(),body=b'\x41\x2a',imp=None,main=True,start=False,panic=0,memory=False,locals_=b'\x00',immutable=(),aliases=()):
  types=[b'\x60\x00\x01\x7f']; imports=[]
  if imp:
   mod,fn,arg=imp; types.append(b'\x60'+(b'\x01\x7e' if arg else b'\x00')+b'\x00');imports=[name(mod)+name(fn)+b'\x00\x01']
@@ -21,7 +21,8 @@ def wasm(counters=(),body=b'\x41\x2a',imp=None,main=True,start=False,panic=0,mem
  if memory:exports.append(name('memory')+b'\x02\x00')
  for i,(key,typ,val) in enumerate(counters):
   init={0x7e:lambda:b'\x42'+s(val),0x7f:lambda:b'\x41'+s(val),0x7d:lambda:b'\x43'+struct.pack('<f',val),0x7c:lambda:b'\x44'+struct.pack('<d',val)}[typ]()
-  glob.append(bytes([typ,1])+init+b'\x0b'); exports.append(name(key)+b'\x03'+u(i))
+  glob.append(bytes([typ,0 if i in immutable else 1])+init+b'\x0b'); exports.append(name(key)+b'\x03'+u(i))
+ for key,i in aliases:exports.append(name(key)+b'\x03'+u(i))
  glob.append(b'\x7f\x01\x41'+s(panic)+b'\x0b');exports.append(name('panic_code')+b'\x03'+u(len(glob)-1))
  if main:exports.append(name('main')+b'\x00'+u(len(imports)))
  funcs=[u(0)]; code=[u(len(body)+len(locals_)+1)+locals_+body+b'\x0b']; startsec=b''
@@ -42,6 +43,13 @@ for ptr,n,ok in [(65536,0,True),(65537,0,False),(65535,1,True),(65535,2,False),(
 # 2 million zero-byte calls; a bounded buffer must not retain 2M strings.
 body=b'\x41'+s(2000000)+b'\x21\x00\x03\x40\x42\x00\x10\x00\x20\x00\x41\x01\x6b\x22\x00\x0d\x00\x0b\x41\x00'
 cases.append(('empty-output-loop',wasm(body=body,imp=('atto','print_str',True),memory=True,locals_=b'\x01\x01\x7f'),0,lambda r:r['trap'] is None and r['stdout']==''))
+cases += [
+ ('distinct-counter-storage',wasm([C(7),C(11,key='__atto_cov_1')]),0,lambda r:r['counters']==[7,11]),
+ ('equal-independent-counters',wasm([C(7),C(7,key='__atto_cov_1')]),0,lambda r:r['counters']==[7,7]),
+ ('immutable-counter',wasm([C(1)],immutable=(0,)),4,None),
+ ('aliased-counter',wasm([C(1)],aliases=(('__atto_cov_1',0),)),4,None),
+ ('nonadjacent-alias',wasm([C(7),C(11,key='__atto_cov_1')],aliases=(('__atto_cov_2',0),)),4,None),
+]
 def run(c):
  n,b,code,check=c;t=time.monotonic();r=subprocess.run(['node','--input-type=module','-e',Path(P).read_text()],input=b,capture_output=True,timeout=16);d=time.monotonic()-t
  assert r.returncode==code,(n,r.returncode,r.stderr,r.stdout)
