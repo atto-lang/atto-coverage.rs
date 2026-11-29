@@ -13,5 +13,5 @@ pub fn query(store:&Store,input:&str)->Result<Value,String>{
     };
     validate(&p,required,optional)?;
     if optional.iter().any(|(k,_)|*k=="limit"){p.args.entry("limit").or_insert(json!(30));}
-    crate::call(store,&json!({"name":name,"arguments":p.args})).map_err(|e|e.to_string())
+    store.with_query_budget(|| crate::call(store,&json!({"name":name,"arguments":p.args}))).map_err(|e|e.to_string())
 }

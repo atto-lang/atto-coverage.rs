@@ -100,3 +100,5 @@ See [foundation usage](docs/foundation-usage.md) for the original command and ma
 
 ## Compiler contract stack
 See [compiler instrumentation](docs/compiler-instrumentation.md) for deterministic inventory planning, independently emitted lowered maps, reference native/Wasm execution and proof models. This branch preserves the optional exact static manifest digest through the inventory/map contract, and includes the qualification branch's runner, AQL preview and local server. No compiler release certification.
+
+Typed AQL operations install a temporary SQLite progress hook (2,000 callbacks at 1,000 VM instructions, or a two-second elapsed-time check) and clear it on success/error/unwind. Read-only database busy timeout is 250 ms. These are cooperative SQLite limits, not a hard process-wide deadline or memory ceiling; direct non-AQL MCP tools, graph materialization and OS scheduling remain outside this guarantee.
