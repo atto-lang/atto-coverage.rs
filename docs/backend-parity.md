@@ -25,3 +25,9 @@ probes. Review platform-specific counter lowering and export quiescence.
 The finite oracle is an independent simplified model, not a proof of the
 Rust implementation, atomic memory ordering, compiler transformation or
 semantic map completeness. No backend is certified by this document.
+
+The reference Rust runtime now offers Bank<N>, static probe ordinals and a
+caller-owned export array. Saturation produces the existing loss sentinel.
+This is a compile-time storage API, not evidence that any compiler emits it.
+The exact-schema assertion oracle enumerates 512 combinations of receipt,
+hit and contract identity/eligibility plus the missing-hit FK control.
