@@ -1,47 +1,94 @@
-// AttoCoverage guest runner (embedded in `atto coverage run`).
-// Usage: node --input-type=module -e RUNNER < GUEST.wasm
-// Executes `main`, then prints one JSON line:
-//   {"ret","trap","panic","stdout","counters":[...]}  (counters dense by ordinal)
-// Fails closed (exit 4) on any host import this runner does not implement,
-// so an un-runnable guest can never produce coverage evidence.
+// Host-only bounded Wasm runner. The worker can be terminated even if guest
+// main or start never returns. JS heap limits do not bound Wasm linear memory.
 import { readFileSync } from 'node:fs';
+import { Worker } from 'node:worker_threads';
 const bytes = readFileSync(0);
-const mod = new WebAssembly.Module(bytes);
-let mem;
-const out = [];
-const dec = new TextDecoder();
-const atto = {
-  print_i64: v => out.push(String(v)),
-  print_bool: v => out.push(v ? 'true' : 'false'),
-  print_f64: v => out.push(String(v)),
-  print_newline: () => out.push('\n'),
-  print_str: h => {
-    const u = BigInt.asUintN(64, h);
-    out.push(dec.decode(new Uint8Array(mem.buffer, Number(u >> 32n), Number(u & 0xffffffffn))));
-  },
-};
-for (const i of WebAssembly.Module.imports(mod)) {
-  if (i.module !== 'atto' || !Object.hasOwn(atto,i.name)) {
-    console.log(JSON.stringify({ unsupported: `${i.module}.${i.name}` }));
-    process.exit(4);
+const MAX_OUTPUT = 1024 * 1024;
+const MAX_COUNTERS = 1_000_000;
+const TIMEOUT_MS = 10_000;
+function guest(bytes, maxOutput, maxCounters) {
+  const mod = new WebAssembly.Module(bytes);
+  let mem, outputBytes = 0, outputExceeded = false;
+  const out = [];
+  function append(s) {
+    const n = Buffer.byteLength(s);
+    if (n > maxOutput - outputBytes) {
+      outputExceeded = true;
+      throw Error('guest output budget exceeded');
+    }
+    outputBytes += n;
+    out.push(s);
   }
+  const dec = new TextDecoder();
+  const atto = {
+    print_i64: v => append(String(v)),
+    print_bool: v => append(v ? 'true' : 'false'),
+    print_f64: v => append(String(v)),
+    print_newline: () => append('\n'),
+    print_str: h => {
+      const u = BigInt.asUintN(64, h);
+      const len = Number(u & 0xffffffffn);
+      if (len > maxOutput - outputBytes) {
+        outputExceeded = true;
+        throw Error('guest string output budget exceeded');
+      }
+      append(dec.decode(new Uint8Array(mem.buffer, Number(u >> 32n), len)));
+    },
+  };
+  for (const i of WebAssembly.Module.imports(mod)) {
+    if (i.module !== 'atto' || i.kind !== 'function' || !Object.hasOwn(atto, i.name))
+      throw Error('unsupported guest import');
+  }
+  const inst = new WebAssembly.Instance(mod, { atto });
+  mem = inst.exports.memory;
+  if (typeof inst.exports.main !== 'function') throw Error('missing main');
+  let ret = null, trap = null;
+  try { ret = String(inst.exports.main()); }
+  catch (e) { trap = String(e && e.message || e).slice(0, 200); }
+  if (outputExceeded) throw Error('guest output budget exceeded');
+  const names = Object.keys(inst.exports).filter(n => n.startsWith('__atto_cov_'));
+  if (names.length > maxCounters) throw Error('counter budget exceeded');
+  const counters = [];
+  for (let i = 0; i < names.length; i++) {
+    const g = inst.exports[`__atto_cov_${i}`];
+    // Current canonical compiler exports i64 globals. Reject Number-valued
+    // globals: i32 and integral f32/f64 cannot be distinguished by JS value.
+    if (!(g instanceof WebAssembly.Global) || typeof g.value !== 'bigint')
+      throw Error('invalid or sparse i64 coverage counter');
+    const v = g.value;
+    if (v < 0n || v > 4294967295n) throw Error('coverage counter outside u32 range');
+    counters.push(Number(v));
+  }
+  const panicGlobal = inst.exports.panic_code;
+  const panic = panicGlobal === undefined ? 0 : panicGlobal.value;
+  if (!Number.isSafeInteger(panic)) throw Error('invalid panic code');
+  return { ret, trap, panic, stdout: out.join(''), counters };
 }
-const inst = new WebAssembly.Instance(mod, { atto });
-mem = inst.exports.memory;
-if (typeof inst.exports.main !== 'function') {
-  console.log(JSON.stringify({ unsupported: 'export main' }));
-  process.exit(4);
+const source = `import { parentPort, workerData } from 'node:worker_threads';
+try { parentPort.postMessage({ok: (${guest.toString()})(workerData.bytes, workerData.maxOutput, workerData.maxCounters)}); }
+catch(e) { parentPort.postMessage({error: String(e?.message || e).slice(0,200)}); }`;
+const worker = new Worker(new URL('data:text/javascript,' + encodeURIComponent(source)), {
+  workerData: { bytes, maxOutput: MAX_OUTPUT, maxCounters: MAX_COUNTERS },
+  execArgv: [], resourceLimits: { maxOldGenerationSizeMb: 128, maxYoungGenerationSizeMb: 16, stackSizeMb: 4 },
+});
+let finished = false;
+const timer = setTimeout(() => fail('guest deadline exceeded', 124), TIMEOUT_MS);
+function fail(message, code = 4) {
+  if (finished) return;
+  finished = true;
+  clearTimeout(timer);
+  process.stderr.write(String(message).slice(0, 200) + '\n');
+  // Do not wait on a guest that is stuck in native Wasm execution.
+  process.exit(code);
 }
-let ret = null, trap = null;
-try { ret = String(inst.exports.main()); } catch (e) { trap = String(e && e.message || e).slice(0, 200); }
-const names=Object.keys(inst.exports).filter(n=>n.startsWith('__atto_cov_'));
-const counters=[];
-for(let i=0;i<names.length;i++){
-  const g=inst.exports[`__atto_cov_${i}`];
-  // attoc exports i64 counters (BigInt in JS) saturating at u32::MAX; accept i32 too.
-  if(!(g instanceof WebAssembly.Global)) throw Error('invalid or sparse coverage counter');
-  const v=typeof g.value==='bigint'?g.value:(Number.isInteger(g.value)?BigInt(g.value):-1n);
-  if(v<0n||v>4294967295n) throw Error('coverage counter outside u32 range');
-  counters.push(Number(v));
-}
-console.log(JSON.stringify({ ret, trap, panic: inst.exports.panic_code ? inst.exports.panic_code.value : 0, stdout: out.join(''), counters }));
+worker.once('error', e => fail(e.message));
+worker.once('exit', () => { if (!finished) fail('worker exited without receipt'); });
+worker.once('message', message => {
+  if (!message || !message.ok) return fail(message?.error || 'invalid worker receipt');
+  const json = JSON.stringify(message.ok);
+  // Worst-case JSON string escaping + dense decimal u32 counters + metadata.
+  if (Buffer.byteLength(json) > 18 * 1024 * 1024) return fail('receipt budget exceeded');
+  finished = true;
+  clearTimeout(timer);
+  process.stdout.write(json + '\n', () => process.exit(0));
+});
