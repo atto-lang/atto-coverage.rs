@@ -4,7 +4,7 @@ use crate::bound_receipts::{portable_id,Binding,BoundRun,BoundPolicy,ExpectedTes
 use serde::{Deserialize,Serialize};
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
-use std::{collections::BTreeSet,io::Read,path::Path};
+use std::{collections::{BTreeMap,BTreeSet},io::Read,path::Path};
 
 const MAX_SUITE:usize=8*1024*1024;
 #[derive(Clone,Debug,Serialize,Deserialize)]
@@ -68,10 +68,11 @@ pub fn policy(map:&Map,path:&Path,pinned:&str)->Result<BoundPolicy>{
     Ok(load(map,path,pinned)?.1)
 }
 fn outcome_matches(t:&ClosedTest,o:&crate::exec::ExecOutcome,map:&Map)->bool{
+    let ordinals:BTreeMap<_,_>=map.sites.iter().enumerate().map(|(i,s)|(s.semantic_id.as_str(),i)).collect();
     o.run.complete&&o.run.passed&&o.trap.is_none()&&o.run.lost_events==0&&
         o.ret.as_deref()==Some(t.expected_return.as_str())&&o.stdout==t.expected_stdout&&
-        t.required_hit_sites.iter().all(|k|map.sites.iter().position(|s|s.semantic_id==*k)
-            .and_then(|i|o.run.hits.get(i)).is_some_and(|n|*n>0&&*n<u32::MAX))
+        t.required_hit_sites.iter().all(|k|ordinals.get(k.as_str())
+            .and_then(|i|o.run.hits.get(*i)).is_some_and(|n|*n>0&&*n<u32::MAX))
 }
 /// Executes the same artifact bytes already verified by exec::execute, evaluates
 /// the exact pinned suite loaded before execution, then records a bound run.
