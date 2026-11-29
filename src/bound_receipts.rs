@@ -1,8 +1,13 @@
 //! Host-side, content-bound run receipts. Not producer authentication.
-use crate::{deny,sha256,valid_id,Map,Result,Run,Store,VERSION};
+use crate::{deny,sha256,Map,Result,Run,Store,VERSION};
 use serde::{Deserialize,Serialize};
 use serde_json::{json,Value};
 use std::collections::{BTreeMap,BTreeSet};
+
+// Same portable grammar as atto-cli tools/pr_test_inventory.py.
+pub(crate) fn portable_id(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 512 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.:/-".contains(&b))
+}
 
 #[derive(Clone,Debug,Serialize,Deserialize,PartialEq,Eq)]
 #[serde(deny_unknown_fields)]
@@ -47,7 +52,7 @@ impl Store {
         }
         let mut expected=BTreeMap::new();
         for t in &p.expected_tests{
-            if !valid_id(&t.test_id)||!sha256(&t.test_sha256)||expected.insert(t.test_id.as_str(),t.test_sha256.as_str()).is_some(){
+            if !portable_id(&t.test_id)||!sha256(&t.test_sha256)||expected.insert(t.test_id.as_str(),t.test_sha256.as_str()).is_some(){
                 return deny("invalid or duplicate expected test");
             }
         }
@@ -69,7 +74,7 @@ impl Store {
                     if count>16384{return deny("bound receipt budget exceeded");}
                     let test:String=row.get(0)?;
                     let run:String=row.get(1)?;
-                    if !valid_id(&test)||!valid_id(&run){return deny("invalid stored test or run ID");}
+                    if !portable_id(&test)||!portable_id(&run){return deny("invalid stored test or run ID");}
                     let Some(want)=expected.get(test.as_str()) else {unexpected.insert(test);continue;};
                     let complete:i64=row.get(2)?;
                     let passed:i64=row.get(3)?;
@@ -112,6 +117,20 @@ mod tests{
     use super::*;
     use crate::{Build,Site};
     use std::path::Path;
+    #[test]
+    fn portable_test_and_run_id_grammar() {
+        for b in 0u8..=127 {
+            let s=String::from_utf8(vec![b]).unwrap();
+            let expected=matches!(b,b'A'..=b'Z'|b'a'..=b'z'|b'0'..=b'9'|b'_'|b'.'|b':'|b'/'|b'-');
+            assert_eq!(portable_id(&s),expected);
+        }
+        for n in [0,1,511,512,513] {
+            assert_eq!(portable_id(&"x".repeat(n)),(1..=512).contains(&n));
+        }
+        for bad in ["a b","a\\b","a\n","é","漢","🙂","a\u{200b}"] {
+            assert!(!portable_id(bad));
+        }
+    }
     #[test]
     fn atomic_binding_replay_and_inventory_review(){
         let mut store=Store::open(Path::new(":memory:")).unwrap();
