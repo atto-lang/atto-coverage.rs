@@ -35,7 +35,10 @@ fn stdio_protocol_and_query_boundary() {
     let rows:Vec<Value>=stdout.lines().map(|s|serde_json::from_str(s).unwrap()).collect();
     assert_eq!(rows.len(),8);
     assert_eq!(rows[0]["result"]["protocolVersion"],"2025-03-26");
-    assert_eq!(rows[1]["result"]["tools"].as_array().unwrap().len(),5);
+    // typed AQL v0 (execute_aql) and the earlier AQL preview (atto_query) are both served
+    let names:Vec<&str>=rows[1]["result"]["tools"].as_array().unwrap().iter().map(|t|t["name"].as_str().unwrap()).collect();
+    assert_eq!(names.len(),6,"{names:?}");
+    assert!(names.contains(&"execute_aql") && names.contains(&"atto_query"),"{names:?}");
     let uncovered:Value=serde_json::from_str(rows[2]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(uncovered[0]["semantic_id"],"error-1");
     assert_eq!(rows[3]["result"]["isError"],true);
