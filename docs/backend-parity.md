@@ -54,3 +54,19 @@ and can change after edits; overload identity and manifest binding are
 mandatory. No positional fallback. Java pilot #2136 lacks equivalent
 checked source-site IDs and spans. LLVM, Forge, Cranelift, .NET and JS
 instrumentation emitters are unqualified; unsupported is never a pass.
+
+## Native reference and query-budget evidence
+
+The portable C11 reference implements the same saturating unsigned counter
+contract as the scalar Wasm pilot. Locally GCC 14.2 and Clang 17 each passed
+1,568 schedules at -O0 and -O2 (6,272 schedules, 31,360 hit comparisons across
+four executions), including negative versus nonnegative branch outcomes.
+Source blob adc7e653fbe4c4b50b5d92ea1d5c1abace7ca661. This checks a reference
+native implementation, not Forge or LLVM Atto emitter parity, concurrency,
+or the absence of allocations in the whole host executable. No backend
+qualification is implied.
+
+The typed AQL host budget is exercised by an independent SQLite model
+(20/20 actual interruption/recovery cases on SQLite 3.46.1) and a 2,048-state
+finite callback model. The Rust progress-hook implementation still requires
+actual build/test evidence. Neither model proves wall-clock CPU bounds.
