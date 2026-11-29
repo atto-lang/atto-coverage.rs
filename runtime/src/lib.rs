@@ -25,9 +25,56 @@ impl Counter {
     }
 }
 
+/// Statically sized counter bank for AOT lowering. The compiler selects N
+/// and each constant probe index at compile time. No heap, JIT, or collector
+/// dependency. Reserve one instance per selected ownership domain.
+pub struct Bank<const N: usize> {
+    counters: [Counter; N],
+}
+impl<const N: usize> Default for Bank<N> {
+    fn default() -> Self { Self::new() }
+}
+impl<const N: usize> Bank<N> {
+    pub const fn new() -> Self {
+        Self { counters: [const { Counter::new() }; N] }
+    }
+    #[inline]
+    pub fn hit<const I: usize>(&self) {
+        const { assert!(I < N, "coverage probe outside static bank"); }
+        self.counters[I].hit();
+    }
+    /// Call only after all writers have quiesced. The caller owns the output
+    /// buffer. Returns false if any counter saturated; preserve MAX as a loss
+    /// sentinel so the host cannot treat this as a complete run.
+    pub fn snapshot_after_quiescence(&self, out: &mut [u32; N]) -> bool {
+        let mut complete = true;
+        for (dst, counter) in out.iter_mut().zip(self.counters.iter()) {
+            *dst = match counter.snapshot_after_quiescence() {
+                Some(n) => n,
+                None => { complete = false; u32::MAX }
+            };
+        }
+        complete
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn aot_bank_uses_fixed_storage_and_loss_sentinel() {
+        let bank=Bank::<3>::new();
+        bank.hit::<0>();
+        bank.hit::<2>();
+        bank.hit::<2>();
+        let mut out=[0;3];
+        assert!(bank.snapshot_after_quiescence(&mut out));
+        assert_eq!(out,[1,0,2]);
+        bank.counters[1].0.store(u32::MAX,Ordering::Relaxed);
+        assert!(!bank.snapshot_after_quiescence(&mut out));
+        assert_eq!(out,[1,u32::MAX,2]);
+        assert_eq!(core::mem::size_of_val(&bank),3*core::mem::size_of::<Counter>());
+    }
     #[test]
     fn counts_and_saturates() {
         let c = Counter::new();
