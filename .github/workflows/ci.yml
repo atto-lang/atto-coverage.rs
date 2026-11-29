@@ -1,0 +1,17 @@
+name: coverage-foundation
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust versions
+        run: rustc --version && cargo --version
+      - name: Debug tests
+        run: cargo test --workspace
+      - name: Release tests
+        run: cargo test --workspace --release
+      - name: Counter runtime check
+        run: cargo check -p atto-coverage-runtime --release

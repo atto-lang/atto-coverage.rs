@@ -91,3 +91,6 @@ Reported branch evidence includes bounded native LLVM and Wasm reference experim
 AttoIndex has its own ten mandatory acceptance criteria: incremental correctness, incremental efficiency, compiler-native intelligence, cross-backend parity, MCP interoperability, crash safety, freshness, runtime independence, evidence integrity and offline operation. Its qualification does not replace G8, nor does coverage qualify the static index. Both are release blockers. Full AOT, actor isolation, memory safety and ownership remain non-negotiable.
 
 See the implementation branch documentation for detailed contracts and tests; this README is a roadmap and status statement, not a claim that the draft functionality is merged or released.
+
+## Branch-specific usage
+See [foundation usage](docs/foundation-usage.md) for the original command and manifest reference. Commands supplied by later stacked PRs are not available on this foundation branch alone.
