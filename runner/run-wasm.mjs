@@ -16,6 +16,7 @@ function guest(bytes, maxOutput, maxCounters) {
       outputExceeded = true;
       throw Error('guest output budget exceeded');
     }
+    if (n === 0) return; // zero-byte output must not grow the host buffer
     outputBytes += n;
     out.push(s);
   }
@@ -32,7 +33,11 @@ function guest(bytes, maxOutput, maxCounters) {
         outputExceeded = true;
         throw Error('guest string output budget exceeded');
       }
-      append(dec.decode(new Uint8Array(mem.buffer, Number(u >> 32n), len)));
+      const ptr = Number(u >> 32n);
+      if (!(mem instanceof WebAssembly.Memory)) throw Error('guest memory unavailable');
+      const size = mem.buffer.byteLength;
+      if (ptr > size || len > size - ptr) throw Error('guest string outside memory');
+      append(dec.decode(new Uint8Array(mem.buffer, ptr, len)));
     },
   };
   for (const i of WebAssembly.Module.imports(mod)) {
