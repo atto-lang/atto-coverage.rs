@@ -59,3 +59,28 @@ def run(c):
 with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
  for row in ex.map(run,cases):print(*row)
 print(f'{len(cases)}/{len(cases)} PASS')
+
+# Exhaustive finite reference model for post-execution marker admission.
+# A counter export is a mapping to a physical mutable global; writing each
+# ordinal's distinct positive marker leaves the greatest mapped ordinal in
+# each physical slot. Every read matches iff that mapping is injective.
+from itertools import product
+checked = accepted = 0
+for physical in range(1,5):
+ for mutable in product((False,True), repeat=physical):
+  for count in range(1,5):
+   for mapping in product(range(physical), repeat=count):
+    slots=[0]*physical
+    result=True
+    for i,slot in enumerate(mapping):
+     if not mutable[slot]:
+      result=False
+      break
+     slots[slot]=i+1
+    result=result and all(slots[slot]==i+1 for i,slot in enumerate(mapping))
+    oracle=len(set(mapping))==count and all(mutable[slot] for slot in mapping)
+    assert result==oracle,(physical,mutable,mapping)
+    checked+=1
+    accepted+=result
+assert (checked,accepted)==(6528,189)
+print(f"counter storage finite model: {checked} cases, {accepted} admitted")
