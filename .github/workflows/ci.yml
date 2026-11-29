@@ -74,3 +74,7 @@ jobs:
         run: python3 formal/probe_mutations.py
       - name: Prove bounded reference invariants with Z3
         run: python3 formal/check_smt.py
+      - name: Verify combined policy inventory invariants
+        run: |
+          z3 -smt2 proofs/combined_inventory.smt2 > /tmp/combined-inventory
+          printf '%s\n' unsat unsat unsat sat sat sat | diff - /tmp/combined-inventory
