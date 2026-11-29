@@ -21,7 +21,7 @@ fn run() -> Result<()> {
         return Err("atto coverage: automatic instrumented build/test workflow is not implemented yet; use atto coverage --help for evidence commands".into());
     }
     if a.len()==1 && matches!(a[0].as_str(),"--help"|"-h"|"help") {
-        println!("atto coverage\n  import-map DB MAP_JSON\n  import-run DB RUN_JSON\n  list-maps DB\n  summary DB MAP_ID\n  gate DB MAP_ID\n  qualify DB POLICY_JSON\n  qualify-semantic DB POLICY_JSON\n  plan-probes INVENTORY_JSON\n  verify-map INVENTORY_JSON MAP_JSON\n  mcp DB\nAutomatic build/test workflow pending compiler integration.");
+        println!("atto coverage\n  import-map DB MAP_JSON\n  import-run DB RUN_JSON\n  list-maps DB\n  summary DB MAP_ID\n  gate DB MAP_ID\n  qualify DB POLICY_JSON\n  qualify-semantic DB POLICY_JSON\n  plan-probes INVENTORY_JSON\n  verify-map INVENTORY_JSON MAP_JSON\n  pr delta DB BASE_MAP HEAD_MAP BASE_TREE HEAD_TREE BASE_MANIFEST HEAD_MANIFEST\n  mcp DB\nAutomatic build/test workflow pending compiler integration.");
         return Ok(());
     }
     let cmd=arg(&a,0)?;
@@ -40,6 +40,11 @@ fn run() -> Result<()> {
         }
         ("plan-probes" | "verify-map",_) => return Err("usage: plan-probes INVENTORY_JSON or verify-map INVENTORY_JSON MAP_JSON".into()),
         _ => {}
+    }
+    if cmd=="pr" {
+        if a.len()!=9 || a[1]!="delta" {return Err("usage: atto coverage pr delta DB BASE_MAP HEAD_MAP BASE_TREE HEAD_TREE BASE_MANIFEST HEAD_MANIFEST".into());}
+        println!("{}",atto_coverage::pr::compare_file(Path::new(&a[2]),&a[3..])?);
+        return Ok(());
     }
     let db=Path::new(arg(&a,1)?);
     match (cmd,a.len()) {
