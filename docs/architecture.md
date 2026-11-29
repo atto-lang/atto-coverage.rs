@@ -46,3 +46,19 @@ Roadmap: [AttoLang 1.0](https://chatgpt.com/space/page_ce18e818187c8191af3fe006c
 
 Public CLI: `atto coverage`; `atto-coverage` is the internal executable extension
 that the main CLI discovers and launches. Never source shell code from a project.
+
+## Fixed-size actor snapshot aggregation
+
+A lifecycle coordinator supplies a sealed, exact sorted roster of nonzero actor
+incarnation IDs and exact map/session digests. A bank can issue a receipt only
+after its own admission is sealed and all of its writer leases retire.
+The allocation-free Rust runtime aggregate matches the native C++ contract in
+atto-source.llvm #1196: one receipt per expected incarnation, no duplicates,
+no mixed map/session, no pending or contradictory saturation status. The
+caller provides scratch and output arrays. Invalid batches leave output
+unchanged. Merge using saturating addition; MAX is a conservative loss sentinel
+even if the exact mathematical sum is MAX. Neither caller-supplied identity
+nor roster completeness is authenticated by this helper. The scheduler must
+close actor creation before freezing the roster, prevent incarnation reuse
+within a session, retain retired banks, and certify the complete roster.
+Do not use this helper as a proof of dynamic actor admission or WCET.

@@ -4,6 +4,8 @@
 //! The compiler reserves one bank per chosen ownership domain. Export only
 //! after all writers have quiesced. MAX is a conservative loss sentinel.
 
+pub mod aggregate;
+
 use core::sync::atomic::{AtomicU32, Ordering};
 
 pub struct Counter(AtomicU32);
