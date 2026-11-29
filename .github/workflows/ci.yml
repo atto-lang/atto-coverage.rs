@@ -27,6 +27,8 @@ jobs:
           python3 formal/quiescent_bank_model.py
           node formal/quiescent_packed_refinement.mjs
           node formal/actor_snapshot_model.mjs
+          python3 formal/cohort_adapter_model.py
+          python3 -O formal/cohort_adapter_model.py
           node formal/actor_retirement_model.mjs
       - name: Native quiescent-bank reference (not guest)
         run: |
