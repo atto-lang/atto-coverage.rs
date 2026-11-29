@@ -53,6 +53,17 @@ fn eligible_tests(db: &Connection, id: &str) -> Result<BTreeSet<String>> {
     if rows.len() > MAX_SITES { return Err("eligible test ID budget exceeded".into()); }
     Ok(rows.into_iter().collect())
 }
+// An eligible ID set hides failed/incomplete retries. A stricter cohort
+// requires every submitted test ID to have exactly one eligible receipt.
+fn clean_cohort(db: &Connection, id: &str) -> Result<bool> {
+    let clean: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM cov_runs WHERE map_id=?1)
+         AND NOT EXISTS(SELECT 1 FROM cov_runs WHERE map_id=?1 GROUP BY test_id
+           HAVING COUNT(*)!=1 OR SUM(CASE WHEN complete=1 AND passed=1
+             AND lost_events='0' THEN 1 ELSE 0 END)!=1)",
+        [id], |r| r.get(0))?;
+    Ok(clean)
+}
 fn observation(s: Option<&SiteEvidence>, eligible: bool) -> &'static str {
     match s {
         None => "absent_from_declared_map",
@@ -94,19 +105,21 @@ pub fn analyze(db: &Connection, a: &[String]) -> Result<Value> {
     let bt=eligible_tests(&tx,&a[0])?;
     let ht=eligible_tests(&tx,&a[1])?;
     let comparable_ids=!bt.is_empty() && bt==ht;
+    let clean_cohorts=comparable_ids && clean_cohort(&tx,&a[0])? && clean_cohort(&tx,&a[1])?;
     let base_only_test_ids:Vec<_>=bt.difference(&ht).cloned().collect();
     let head_only_test_ids:Vec<_>=ht.difference(&bt).cloned().collect();
     let mut changes=delta(&bs,&hs,be,he);
     for change in &mut changes {
         change["same_test_id_set_hit_loss"]=json!(comparable_ids && change["observed_hit_loss"]==true);
+        change["clean_cohort_hit_loss"]=json!(clean_cohorts && change["observed_hit_loss"]==true);
     }
     tx.commit()?;
     Ok(json!({"schema":"atto-pr-coverage-delta-v1","base_map":a[0],"head_map":a[1],
         "base_tree":a[2],"head_tree":a[3],"base_manifest":a[4],"head_manifest":a[5],
         "backend":b.build.backend,"target":b.build.target,
         "base_has_eligible_run":be,"head_has_eligible_run":he,"changes":changes,
-        "same_nonempty_eligible_test_id_set":comparable_ids,"base_only_test_ids":base_only_test_ids,"head_only_test_ids":head_only_test_ids,
-        "merge_eligible":false,"scope":"declared map identities and observed hits only; no test-inventory equivalence, producer attestation, fresh GitHub refs or semantic proof"}))
+        "same_nonempty_eligible_test_id_set":comparable_ids,"same_clean_receipt_cohorts":clean_cohorts,"base_only_test_ids":base_only_test_ids,"head_only_test_ids":head_only_test_ids,
+        "merge_eligible":false,"scope":"declared map identities and observed hits only; no test-code/input equivalence, producer attestation, fresh GitHub refs or semantic proof"}))
 }
 /// Operator-selected local database. No arbitrary query or remote execution.
 pub fn compare_file(path: &Path, args: &[String]) -> Result<Value> {
