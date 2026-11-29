@@ -25,9 +25,24 @@ The intended local workspace layout is:
 
 Separate databases have separate snapshots; a join is not an atomic cross-database transaction. Join by exact map ID, compatible static manifest digest and semantic ID, never by line number or guessed name. Missing or mismatched facts are unknown/unmapped, not unreachable. Hit counts do not imply event order or causal paths. Evidence classes (compiler-resolved, possible, observed, proven, unknown) must remain distinct.
 
+## Verified status (2026-11-29, main `72dda75`)
+
+| Check | Result |
+| --- | --- |
+| `cargo test --workspace --release` | **40 passed, 0 failed** (macOS arm64, stable Rust, Node 22). `tests/run.rs` executes real compiler-instrumented guests; without Node it prints `SKIP`. |
+| README commands | The fixture smoke test (`import-map`, `run`, `summary`, `gate`), `aql` and `query` were executed as written. On `full.wasm`, 13/13 sites are hit and the gate passes with `g8_certified: false`. |
+| Hosted CI | atto-lang Actions are billing-blocked (zero-step jobs are NOT_EXECUTED). An earlier head ran on a parentless tree mirror (memebank/atto-ci run 46285611331, no secrets): 9/9. |
+
+**The compiler side lives in atto-source.rs and is not merged yet.** `attoc --coverage=full --coverage-map MAP.json [--index FACTS]` is atto-lang/atto-source.rs#897 (stacked on #892). It inserts saturating i64 counters (`__atto_cov_<n>`) into the typed IR and emits the v1 map, with `static_manifest_sha256` set when `--index` is passed in the same compile.
+- Without the flag, all 394 accepted fixtures are byte-identical to that compiler's main.
+- Instrumented, 359/359 executable fixtures give the same return value, stdout and `panic_code` as plain builds.
+- `tests/fixtures/*.wasm` and `*.map.json` here are its output.
+
+**Reference tooling language.** `tools/*.py` and parts of `formal/` are Python and Node reference models. Under the organization's Rust-first tooling rule they are migration debt to port to Rust, not precedent.
+
 ## Current implementation and usage
 
-The Rust host collector (version 0.1.0), no_std counter runtime, inventory planner, lowered-map verifier, policy qualification, explicit Wasm runner, PR evidence delta, AQL and local MCP/web interfaces are present on `main`. The package is internal (`publish = false`); it is not a qualified AttoLang release. Automatic compiler instrumentation and test orchestration are not supplied by this repository.
+The Rust host collector (version 0.1.0), no_std counter runtime, inventory planner, lowered-map verifier, policy qualification, explicit Wasm runner, PR evidence delta, AQL and local MCP/web interfaces are present on `main`. The package is internal (`publish = false`); it is not a qualified AttoLang release. Compiler instrumentation is supplied by the compiler (see Verified status: atto-source.rs#897), and automatic test orchestration is not supplied yet.
 
 Build from this checkout:
 
@@ -75,7 +90,7 @@ For a supported prebuilt Wasm guest (requires Node.js):
 atto-coverage run "$DB" lowered-map.json guest.wasm --test-id TEST_ID
 ```
 
-Use `--node PATH` or `ATTO_COVERAGE_NODE` to select Node. The runner checks the artifact digest, verifies the exported counter count, rejects unsupported imports, and records guest traps/panic and saturated counters as nonqualifying evidence. The runner sends the exact hashed bytes to Node and rejects unsuccessful runner processes and invalid counter arrays. It does not generate semantic assertions automatically. Main does not yet guarantee a hard guest deadline or bounded output; worker/deadline and counter-ABI hardening are tracked in draft [#12](https://github.com/atto-lang/atto-coverage.rs/pull/12). Do not import and execute duplicate receipts for the same expected test in one qualification session. Bare `atto-coverage` fails explicitly until automatic instrumented build/test integration exists.
+Use `--node PATH` or `ATTO_COVERAGE_NODE` to select Node. The runner checks the artifact digest, verifies the exported counter count, rejects unsupported imports, and records guest traps/panic and saturated counters as nonqualifying evidence. The runner sends the exact hashed bytes to Node and rejects unsuccessful runner processes and invalid counter arrays. It does not generate semantic assertions automatically. The bounded execution profile from [#12](https://github.com/atto-lang/atto-coverage.rs/pull/12) is on main: worker deadline, output budget and counter ABI (see the last section). Do not import and execute duplicate receipts for the same expected test in one qualification session. Bare `atto-coverage` fails explicitly until automatic instrumented build/test integration exists.
 
 ### Guest counter runtime
 
@@ -121,7 +136,7 @@ export ATTO_WEB_TOKEN="$(openssl rand -hex 32)"
 atto-coverage serve --db "$DB" --port 7401
 ```
 
-Open http://127.0.0.1:7401/ and supply the token. The web preview is loopback-only, with bounded typed queries and Host/Origin/bearer-token checks. It is separate from stdio MCP and is not an HTTP MCP endpoint. Keep the token private; do not expose the preview remotely. Typed AQL v0 uses a `call NAME` line followed by optional `KEY = JSON_SCALAR` lines; the web/preview grammar uses `FROM` queries instead. Real SQLite transport parity and cooperative query-budget qualification remain under review in [#11](https://github.com/atto-lang/atto-coverage.rs/pull/11) and [#10](https://github.com/atto-lang/atto-coverage.rs/pull/10).
+Open http://127.0.0.1:7401/ and supply the token. The web preview is loopback-only, with bounded typed queries and Host/Origin/bearer-token checks. It is separate from stdio MCP and is not an HTTP MCP endpoint. Keep the token private; do not expose the preview remotely. Typed AQL v0 uses a `call NAME` line followed by optional `KEY = JSON_SCALAR` lines; the web/preview grammar uses `FROM` queries instead. Real SQLite transport parity ([#11](https://github.com/atto-lang/atto-coverage.rs/pull/11)) and the cooperative query budget ([#10](https://github.com/atto-lang/atto-coverage.rs/pull/10)) are on main.
 
 ### AttoIndex integration
 
@@ -168,13 +183,14 @@ AttoIndex has its own ten mandatory acceptance criteria: incremental correctness
 - [Backend parity](docs/backend-parity.md): target-specific AOT and coverage requirements, with producer pilot status.
 - [AQL v0](docs/AQL_V0.md): typed-call grammar.
 - [PR snapshot v1](docs/PR_SNAPSHOT_V1.md): local reference identity and candidate evidence boundaries.
+- [PR binding v1](docs/PR_BINDING_V1.md): binding static and runtime evidence to an exact Git candidate.
 - [AttoIndex](https://github.com/atto-lang/atto-index.rs): static facts, semantic queries and PR snapshots.
 
 The current README describes the source on main, not verified release binaries. Older foundation/branch-specific documents may describe a narrower historical interface. MC/DC, independently checked unreachable certificates, deterministic fault injection across real backends, full typed-IR instrumentation, artifact equivalence and authenticated exact-head Tier 1 evidence remain release work. A hit is never proof of correctness; the G8 release gate remains mandatory and uncertified.
 
 Typed AQL operations install a temporary SQLite progress hook (2,000 callbacks at 1,000 VM instructions, or a two-second elapsed-time check) and clear it on success/error/unwind. Read-only database busy timeout is 250 ms. These are cooperative SQLite limits, not a hard process-wide deadline or memory ceiling; direct non-AQL MCP tools, graph materialization and OS scheduling remain outside this guarantee.
 
-### Bounded Wasm execution profile (draft)
+### Bounded Wasm execution profile
 The Node 22 runner isolates guest compilation/start/main in a worker with a 10-second deadline, a 1 MiB UTF-8 guest output budget, at most one million dense i64 counter globals in the u32 range and an 18 MiB JSON receipt ceiling. Timeout, excess output, malformed globals, unsupported imports and worker failures produce no eligible receipt. This host-only profile deliberately rejects Number-valued counter globals because integral float values are not type evidence. Guest Wasm linear memory is not bounded by JS worker heap limits; the Node executable is a trusted host tool. OS resource limits and independent test assertions remain separate qualification obligations.
 
 ### Host subprocess watchdog
