@@ -62,3 +62,16 @@ nor roster completeness is authenticated by this helper. The scheduler must
 close actor creation before freezing the roster, prevent incarnation reuse
 within a session, retain retired banks, and certify the complete roster.
 Do not use this helper as a proof of dynamic actor admission or WCET.
+
+### Retirement boundary
+
+Construct each ActorCoverageBank once with the immutable incarnation, map and
+session identity. The trusted lifecycle coordinator must freeze admission,
+retain each admitted incarnation even after termination, drain ordinary
+writers, dispatch cleanup once, and only publish after all successful cleanup
+and receipt obligations complete. Cleanup failure cannot qualify a cohort.
+A receipt is a declared value, not an authenticated capability; repeated reads
+of one bank are allowed, but a duplicate incarnation within a cohort is denied.
+The bounded serialized coordinator model explores normal stop, cancellation
+and panic, including failed cleanup, and is not an implementation of the
+scheduler or a weak-memory proof.

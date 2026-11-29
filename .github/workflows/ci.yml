@@ -26,6 +26,8 @@ jobs:
           python3 formal/counter_quiescence_model.py
           python3 formal/quiescent_bank_model.py
           node formal/quiescent_packed_refinement.mjs
+          node formal/actor_snapshot_model.mjs
+          node formal/actor_retirement_model.mjs
       - name: Native quiescent-bank reference (not guest)
         run: |
           for cxx in g++ clang++; do

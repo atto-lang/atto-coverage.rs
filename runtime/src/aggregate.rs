@@ -2,7 +2,7 @@
 //! Map and session digests and the exact sorted incarnation roster are supplied
 //! by a trusted lifecycle coordinator. This module does not authenticate them
 //! or prove that the roster contains every admitted actor.
-use crate::{QuiescentBank, Snapshot};
+use crate::{QuiescentBank, Snapshot, Writer};
 
 pub type Digest = [u8; 32];
 
@@ -15,17 +15,28 @@ pub struct ActorSnapshot<const N: usize> {
     pub hits: [u32; N],
 }
 
-impl<const N: usize> QuiescentBank<N> {
-    /// No receipt is published until admission has closed and writers retire.
-    /// The owner must bind this bank to the supplied incarnation and digests.
-    pub fn actor_snapshot(&self, incarnation: u64, map: Digest, session: Digest)
-        -> Option<ActorSnapshot<N>>
-    {
+/// Bank identity is immutable. The trusted coordinator must still guarantee
+/// unique incarnations across instances and authentic receipt transport.
+pub struct ActorCoverageBank<const N: usize> {
+    incarnation: u64,
+    map: Digest,
+    session: Digest,
+    bank: QuiescentBank<N>,
+}
+impl<const N: usize> ActorCoverageBank<N> {
+    pub fn new(incarnation: u64, map: Digest, session: Digest) -> Option<Self> {
         if incarnation == 0 || N == 0 { return None; }
+        Some(Self { incarnation, map, session, bank: QuiescentBank::new() })
+    }
+    pub fn admit(&self) -> Option<Writer<'_, N>> { self.bank.admit() }
+    pub fn seal(&self) { self.bank.seal(); }
+    /// No receipt until admission closes and all admitted writers retire.
+    pub fn actor_snapshot(&self) -> Option<ActorSnapshot<N>> {
         let mut hits = [0; N];
-        let status = self.try_snapshot(&mut hits);
+        let status = self.bank.try_snapshot(&mut hits);
         if status == Snapshot::Pending { return None; }
-        Some(ActorSnapshot { incarnation, map, session, status, hits })
+        Some(ActorSnapshot { incarnation: self.incarnation, map: self.map,
+            session: self.session, status, hits })
     }
 }
 
@@ -47,16 +58,16 @@ impl<const N: usize> ActorSnapshot<N> {
     }
 }
 
-impl<const N: usize> QuiescentBank<N> {
+impl<const N: usize> ActorCoverageBank<N> {
     /// Caller-owned storage avoids materializing a second counter array on
     /// the stack. Pending admission leaves the supplied output untouched.
-    pub fn actor_snapshot_into<'a>(&self, incarnation: u64, map: &'a Digest,
-        session: &'a Digest, hits: &'a mut [u32; N]) -> Option<ActorSnapshotRef<'a, N>>
+    pub fn actor_snapshot_into<'a>(&'a self, hits: &'a mut [u32; N])
+        -> Option<ActorSnapshotRef<'a, N>>
     {
-        if incarnation == 0 || N == 0 { return None; }
-        let status = self.try_snapshot(hits);
+        let status = self.bank.try_snapshot(hits);
         if status == Snapshot::Pending { return None; }
-        Some(ActorSnapshotRef { incarnation, map, session, status, hits })
+        Some(ActorSnapshotRef { incarnation: self.incarnation,
+            map: &self.map, session: &self.session, status, hits })
     }
 }
 
@@ -200,26 +211,32 @@ mod tests {
 
     #[test]
     fn real_quiescent_banks_gate_receipts_before_aggregation() {
-        let a = QuiescentBank::<2>::new();
-        let b = QuiescentBank::<2>::new();
+        let a = ActorCoverageBank::<2>::new(1, MAP, SESSION).unwrap();
+        let b = ActorCoverageBank::<2>::new(2, MAP, SESSION).unwrap();
         let wa = a.admit().unwrap();
         let wb = b.admit().unwrap();
         wa.hit::<0>(); wb.hit::<0>(); wb.hit::<1>();
-        assert!(a.actor_snapshot(1,MAP,SESSION).is_none());
+        assert!(a.actor_snapshot().is_none());
+        let mut pending = [71;2];
+        assert!(a.actor_snapshot_into(&mut pending).is_none());
+        assert_eq!(pending, [71;2]);
         a.seal(); b.seal();
-        assert!(a.actor_snapshot(1,MAP,SESSION).is_none());
-        assert!(b.actor_snapshot(2,MAP,SESSION).is_none());
+        assert!(a.actor_snapshot().is_none());
+        assert!(b.actor_snapshot().is_none());
         wa.hit::<1>(); drop(wa); drop(wb);
-        let ra = a.actor_snapshot(1,MAP,SESSION).unwrap();
-        let rb = b.actor_snapshot(2,MAP,SESSION).unwrap();
-        assert!(a.actor_snapshot(0,MAP,SESSION).is_none());
+        let ra = a.actor_snapshot().unwrap();
+        let rb = b.actor_snapshot().unwrap();
+        assert!(ActorCoverageBank::<2>::new(0,MAP,SESSION).is_none());
+        assert!(ActorCoverageBank::<0>::new(1,MAP,SESSION).is_none());
+        assert_eq!(a.actor_snapshot(), Some(ra));
+        assert_eq!((ra.incarnation, ra.map, ra.session), (1,MAP,SESSION));
         let mut out = [0;2];
         assert_eq!(aggregate_actor_snapshots(&MAP,&SESSION,&[1,2],&[rb,ra],&mut [false;2],&mut out),Some(Snapshot::Complete));
         assert_eq!(out,[2,2]);
         let mut storage_a = [91;2];
         let mut storage_b = [92;2];
-        let ra = a.actor_snapshot_into(1,&MAP,&SESSION,&mut storage_a).unwrap();
-        let rb = b.actor_snapshot_into(2,&MAP,&SESSION,&mut storage_b).unwrap();
+        let ra = a.actor_snapshot_into(&mut storage_a).unwrap();
+        let rb = b.actor_snapshot_into(&mut storage_b).unwrap();
         let refs = [rb,ra];
         assert_eq!(aggregate_actor_snapshot_refs(&MAP,&SESSION,&[1,2],&refs,&mut [false;2],&mut out),Some(Snapshot::Complete));
         assert_eq!(out,[2,2]);
