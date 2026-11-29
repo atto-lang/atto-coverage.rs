@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+pub mod qualification;
+
 use rusqlite::{params, Connection, OptionalExtension, OpenFlags};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
