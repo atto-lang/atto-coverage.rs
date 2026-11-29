@@ -3,6 +3,7 @@
 pub mod qualification;
 pub mod inventory;
 pub mod exec;
+pub mod pr;
 
 use rusqlite::{params, Connection, OptionalExtension, OpenFlags};
 use serde::{Deserialize, Serialize};
@@ -230,3 +231,5 @@ impl Store {
         Ok(rows)
     }
 }
+
+pub mod aql;

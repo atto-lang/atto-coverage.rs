@@ -2,7 +2,7 @@
 mod local_aql;
 mod local_web;
 mod web_queries;
-use atto_coverage::{Map, Run, Store, Result};
+use atto_coverage::{Map, Run, Store, Result, aql};
 use atto_coverage::qualification::QualificationPolicy;
 use atto_coverage::inventory::Inventory;
 use std::{fs::File, io::{self, BufRead, Read, Write}, path::Path};
@@ -24,7 +24,7 @@ fn run() -> Result<()> {
         return Err("atto coverage: automatic instrumented build/test workflow is not implemented yet; use atto coverage --help for evidence commands".into());
     }
     if a.len()==1 && matches!(a[0].as_str(),"--help"|"-h"|"help") {
-        println!("atto coverage\n  import-map DB MAP_JSON\n  import-run DB RUN_JSON\n  list-maps DB\n  summary DB MAP_ID\n  gate DB MAP_ID\n  qualify DB POLICY_JSON\n  qualify-semantic DB POLICY_JSON\n  plan-probes INVENTORY_JSON\n  verify-map INVENTORY_JSON MAP_JSON\n  mcp DB\n  run DB MAP_JSON GUEST.wasm [--test-id ID] [--node PATH]\n  serve [--db PATH] [--port PORT]\n  query DB AQL\nAutomatic build/test workflow pending compiler integration.");
+        println!("atto coverage\n  import-map DB MAP_JSON\n  import-run DB RUN_JSON\n  list-maps DB\n  summary DB MAP_ID\n  gate DB MAP_ID\n  qualify DB POLICY_JSON\n  qualify-semantic DB POLICY_JSON\n  plan-probes INVENTORY_JSON\n  verify-map INVENTORY_JSON MAP_JSON\n  aql DB QUERY\n  pr delta DB BASE_MAP HEAD_MAP BASE_TREE HEAD_TREE BASE_MANIFEST HEAD_MANIFEST\n  mcp DB\n  run DB MAP_JSON GUEST.wasm [--test-id ID] [--node PATH]\n  serve [--db PATH] [--port PORT]\n  query DB AQL\nAutomatic build/test workflow pending compiler integration.");
         return Ok(());
     }
     let cmd=arg(&a,0)?;
@@ -43,6 +43,11 @@ fn run() -> Result<()> {
         }
         ("plan-probes" | "verify-map",_) => return Err("usage: plan-probes INVENTORY_JSON or verify-map INVENTORY_JSON MAP_JSON".into()),
         _ => {}
+    }
+    if cmd=="pr" {
+        if a.len()!=9 || a[1]!="delta" {return Err("usage: atto coverage pr delta DB BASE_MAP HEAD_MAP BASE_TREE HEAD_TREE BASE_MANIFEST HEAD_MANIFEST".into());}
+        println!("{}",atto_coverage::pr::compare_file(Path::new(&a[2]),&a[3..])?);
+        return Ok(());
     }
     if cmd=="serve" {
         let (mut db,mut port)=(".atto/index/runtime.sqlite".to_owned(),7401u16);
@@ -81,6 +86,7 @@ fn run() -> Result<()> {
             let gate=if cmd=="qualify-semantic" {"semantic_gate"} else {"policy_gate"};
             if v[gate] != true { return Err("coverage qualification policy failed".into()); }
         }
+        ("aql",3) => { let q=aql::parse(aql::Service::Coverage,arg(&a,2)?)?; println!("{}",call(&Store::read_only(db)?,&json!({"name":q.name,"arguments":q.args}))?); },
         ("mcp",2) => serve(&Store::read_only(db)?)?,
         ("run",n) if n >= 4 => {
             let mut test_id = Path::new(arg(&a,3)?).file_stem().and_then(|s| s.to_str()).unwrap_or("guest").to_string();
@@ -103,6 +109,7 @@ fn run() -> Result<()> {
 fn tools() -> Value {
     let map=json!({"type":"string","pattern":"^[a-f0-9]{64}$"});
     json!([
+        {"name":"execute_aql","description":"Execute bounded typed AQL v0; no SQL","inputSchema":{"type":"object","properties":{"query":{"type":"string","maxLength":8192}},"required":["query"],"additionalProperties":false}},
         {"name":"atto_query","description":"Read-only AQL preview","inputSchema":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"],"additionalProperties":false}},
         {"name":"list_coverage_maps","description":"Discover exact coverage maps, paginated by map ID","inputSchema":{"type":"object","properties":{"after":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":1000}},"additionalProperties":false}},
         {"name":"coverage_summary","description":"Coverage of declared sites for one exact map; not a proof","inputSchema":{"type":"object","properties":{"map_id":map},"required":["map_id"],"additionalProperties":false}},
@@ -112,6 +119,10 @@ fn tools() -> Value {
 }
 fn call(store: &Store, p: &Value) -> Result<Value> {
     let name=p["name"].as_str().ok_or("missing tool name")?;
+    if name=="execute_aql" {
+        let q=aql::parse(aql::Service::Coverage,aql::query_text(&p["arguments"])?)?;
+        return call(store,&json!({"name":q.name,"arguments":q.args}));
+    }
     let a=p["arguments"].as_object().ok_or("missing arguments")?;
     if name=="atto_query" {
         if a.len()!=1{return Err("expected only query".into());}
