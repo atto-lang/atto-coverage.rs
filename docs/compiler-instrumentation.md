@@ -66,3 +66,30 @@ Next: implement a real typed IR adapter in atto-source.llvm, emit the inventory
 and independently derived map, run a successful and failing guest, and compare
 instrumented and non-instrumented behavior. Then port the adapter to other
 backends using shared fixtures.
+
+## Bounded executable reference and parity oracle
+
+Run `python3 formal/native_probe_model.py` and `python3 formal/probe_mutations.py`.
+The reference generates LLVM IR in a temporary directory, without rewriting
+guest source. It compiles to x86-64 native executables and wasm32 modules
+using Clang, exercises all 16 combinations of four failure flags at O0/O2
+with coverage disabled and enabled, and checks return value, exactly one
+cleanup attempt after successful acquisition, and exact site counts.
+The native lane checks absent coverage symbols when disabled; the Wasm lane
+checks absent exported coverage functions and no imports. Neither is a full
+machine-code absence proof. Error precedence is illustrative, not normative.
+
+A local run with Clang 17 and Node 22.16.0 passed 64 native and 64 Wasm
+executions (10/10 reference obligations in each instrumented optimization
+profile); five negative controls were detected: removed error probe, omitted
+cleanup, duplicate cleanup, wrong error precedence, wrong probe ordinal.
+The tested script Git blob identities are ebadf3e60e55508548dd3be20b49169814c6f2cd
+and 8a84bdaa0e7c8d9cee20dd8643e8653cc084316e. This is a bounded exhaustive
+reference experiment, not a theorem about arbitrary Atto programs.
+
+Each atto-source.* backend must independently compile the corresponding
+real guest, derive its own typed-IR inventory and lowered map, compare exact
+outcomes and counters, and verify stripped builds. LLVM and Wasm reference
+lanes are not atto-source.llvm or atto-source.wasm implementation evidence.
+Forge, Java, .NET, Rust, Cranelift, JS and HDL remain unqualified, as do
+real compiler instrumentation in LLVM and Wasm.
