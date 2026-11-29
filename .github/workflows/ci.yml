@@ -46,6 +46,11 @@ jobs:
           timeout 30 /tmp/atto-bank-san
       - name: Bounded runner executable cases
         run: python3 formal/bounded_runner.py
+      - name: Execute scalar ABI and ordered input fixtures (synthetic Wasm)
+        run: |
+          node proofs/scalar-abi-model.mjs
+          python3 -B proofs/scalar-abi-runner.py
+          python3 -B proofs/scalar-input-runner.py
       - name: Rust versions
         run: rustc --version && cargo --version
       - name: Debug tests
