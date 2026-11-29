@@ -104,6 +104,8 @@ pub fn analyze(db: &Connection, a: &[String]) -> Result<Value> {
     Ok(json!({"schema":"atto-pr-coverage-delta-v1","base_map":a[0],"head_map":a[1],
         "base_tree":a[2],"head_tree":a[3],"base_manifest":a[4],"head_manifest":a[5],
         "backend":b.build.backend,"target":b.build.target,
+        "compiler_sha256":b.build.compiler_sha256,"config_sha256":b.build.config_sha256,
+        "base_artifact_sha256":b.build.artifact_sha256,"head_artifact_sha256":h.build.artifact_sha256,
         "base_has_eligible_run":be,"head_has_eligible_run":he,"changes":changes,
         "same_nonempty_eligible_test_id_set":comparable_ids,"base_only_test_ids":base_only_test_ids,"head_only_test_ids":head_only_test_ids,
         "merge_eligible":false,"scope":"declared map identities and observed hits only; no test-inventory equivalence, producer attestation, fresh GitHub refs or semantic proof"}))
@@ -154,6 +156,9 @@ mod tests {
         store.import_run(&receipt("head",&head,vec![0])).unwrap();
         let same=analyze(&store.conn,&args).unwrap();
         assert_eq!(same["changes"][0]["observed_hit_loss"],true);
+        assert_eq!(same["compiler_sha256"],"b".repeat(64));
+        assert_eq!(same["config_sha256"],"c".repeat(64));
+        assert_eq!(same["head_artifact_sha256"],"a".repeat(64));
         assert_eq!(same["changes"][0]["same_test_id_set_hit_loss"],true);
         let mut extra=receipt("extra",&head,vec![0]); extra.test_id="different".into();
         store.import_run(&extra).unwrap();
