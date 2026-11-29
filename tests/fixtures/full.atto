@@ -1,0 +1,15 @@
+fnc sign(int x): int {
+  if x < 0 {
+    return -1;
+  } elif x == 0 {
+    return 0;
+  }
+  return 1;
+}
+
+fnc main(): int {
+  val a = sign(-5);
+  val b = sign(0);
+  val c = sign(7);
+  return a + b + c;
+}

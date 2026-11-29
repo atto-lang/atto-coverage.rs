@@ -8,6 +8,8 @@ use std::{collections::HashSet, path::Path, time::Duration};
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 pub const VERSION: u32 = 1;
 
+pub mod exec;
+
 fn deny<T>(reason: &str) -> Result<T> { Err(reason.to_owned().into()) }
 fn valid_id(s: &str) -> bool {
     !s.is_empty() && s.len() <= 512 && !s.chars().any(char::is_control)
