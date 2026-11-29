@@ -49,6 +49,7 @@ jobs:
       - name: Execute scalar ABI and ordered input fixtures (synthetic Wasm)
         run: |
           node proofs/scalar-abi-model.mjs
+          node proofs/scalar-abi-index-model.mjs
           python3 -B proofs/scalar-abi-runner.py
           python3 -B proofs/scalar-input-runner.py
       - name: Rust versions
