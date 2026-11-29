@@ -73,7 +73,12 @@ fn run() -> Result<()> {
                 match (a[i].as_str(), a.get(i+1)) {
                     ("--test-id", Some(v)) => test_id = v.clone(),
                     ("--node", Some(v)) => node = v.clone(),
-            
+                    _ => return Err("usage: atto coverage run DB MAP_JSON GUEST.wasm [--test-id ID] [--node PATH]".into()),
+                }
+                i += 2;
+            }
+            println!("{}", atto_coverage::exec::run_and_record(db, &load::<Map>(arg(&a,2)?)?, Path::new(arg(&a,3)?), &test_id, &node)?);
+        }
         _ => return Err("usage: atto coverage {import-map|import-run|summary|gate|qualify|qualify-semantic} DB INPUT_OR_MAP_ID; atto coverage {mcp|list-maps} DB".into()),
     }
     Ok(())
