@@ -38,11 +38,13 @@ pub fn execute(map: &Map, wasm: &Path, test_id: &str, node: &str) -> Result<Exec
     // The child consumes the same bytes we hashed, not a reopened filename.
     // No temporary script or guest path to replace between check and use.
     let mut child=Command::new(node).args(["--input-type=module","-e",RUNNER])
+        .env_remove("NODE_OPTIONS")
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
     let sent=child.stdin.take().ok_or("missing child stdin")?.write_all(&bytes);
     let out=child.wait_with_output()?;
     sent?;
     if !out.status.success(){return Err(format!("runner failed (exit {:?}); no evidence recorded",out.status.code()).into());}
+    if out.stdout.len()>18*1024*1024+1{return Err("runner receipt budget exceeded".into());}
     let v:Value=serde_json::from_slice(&out.stdout)?;
     if v.get("unsupported").is_some(){return Err("unsupported runner import or export".into());}
     let counters: Vec<u64> = v["counters"].as_array().ok_or("runner output lacks counters")?

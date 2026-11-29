@@ -100,3 +100,6 @@ See [foundation usage](docs/foundation-usage.md) for the original command and ma
 
 ## Compiler contract stack
 See [compiler instrumentation](docs/compiler-instrumentation.md) for deterministic inventory planning, independently emitted lowered maps, reference native/Wasm execution and proof models. This branch preserves the optional exact static manifest digest through the inventory/map contract, and includes the qualification branch's runner, AQL preview and local server. No compiler release certification.
+
+### Bounded Wasm execution profile (draft)
+The Node 22 runner isolates guest compilation/start/main in a worker with a 10-second deadline, a 1 MiB UTF-8 guest output budget, at most one million dense i64 counter globals in the u32 range and an 18 MiB JSON receipt ceiling. Timeout, excess output, malformed globals, unsupported imports and worker failures produce no eligible receipt. This host-only profile deliberately rejects Number-valued counter globals because integral float values are not type evidence. Guest Wasm linear memory is not bounded by JS worker heap limits; the Node executable is a trusted host tool. OS resource limits and independent test assertions remain separate qualification obligations.
