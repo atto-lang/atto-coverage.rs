@@ -24,7 +24,7 @@ fn run() -> Result<()> {
         return Err("atto coverage: automatic instrumented build/test workflow is not implemented yet; use atto coverage --help for evidence commands".into());
     }
     if a.len()==1 && matches!(a[0].as_str(),"--help"|"-h"|"help") {
-        println!("atto coverage\n  import-map DB MAP_JSON\n  import-run DB RUN_JSON\n  list-maps DB\n  summary DB MAP_ID\n  gate DB MAP_ID\n  qualify DB POLICY_JSON\n  qualify-semantic DB POLICY_JSON\n  plan-probes INVENTORY_JSON\n  verify-map INVENTORY_JSON MAP_JSON\n  aql DB QUERY\n  pr prioritize DB REQUEST_JSON\n  pr delta DB BASE_MAP HEAD_MAP BASE_TREE HEAD_TREE BASE_MANIFEST HEAD_MANIFEST\n  mcp DB\n  run DB MAP_JSON GUEST.wasm [--test-id ID] [--node PATH]\n  serve [--db PATH] [--port PORT]\n  query DB AQL\nAutomatic build/test workflow pending compiler integration.");
+        println!("atto coverage\n  import-map DB MAP_JSON\n  import-run DB RUN_JSON\n  list-maps DB\n  summary DB MAP_ID\n  gate DB MAP_ID\n  qualify DB POLICY_JSON\n  qualify-semantic DB POLICY_JSON\n  plan-probes INVENTORY_JSON\n  verify-map INVENTORY_JSON MAP_JSON\n  aql DB QUERY\n  pr prioritize DB REQUEST_JSON\n  pr delta DB BASE_MAP HEAD_MAP BASE_TREE HEAD_TREE BASE_MANIFEST HEAD_MANIFEST\n  mcp DB\n  run DB MAP_JSON GUEST.wasm [--test-id ID] [--node PATH]\n  run-source DB SOURCE --compiler PATH --unit LOGICAL.atto --test-id ID\n  serve [--db PATH] [--port PORT]\n  query DB AQL\nAutomatic build/test workflow pending compiler integration.");
         return Ok(());
     }
     let cmd=arg(&a,0)?;
@@ -93,6 +93,16 @@ fn run() -> Result<()> {
         }
         ("aql",3) => { let q=aql::parse(aql::Service::Coverage,arg(&a,2)?)?; println!("{}",call(&Store::read_only(db)?,&json!({"name":q.name,"arguments":q.args}))?); },
         ("mcp",2) => serve(&Store::read_only(db)?)?,
+        ("run-source",9) if a[3]=="--compiler" && a[5]=="--unit" && a[7]=="--test-id" => {
+            let node = std::env::var("ATTO_COVERAGE_NODE").unwrap_or_else(|_| "node".into());
+            let receipt = atto_coverage::exec::compile_and_record(db, Path::new(&a[2]),
+                &a[6], &a[8], Path::new(&a[4]), &node)?;
+            println!("{receipt}");
+            if receipt["passed"] != true || receipt["complete"] != true {
+                return Err("coverage source run failed or incomplete".into());
+            }
+        }
+        ("run-source",_) => return Err("usage: atto coverage run-source DB SOURCE --compiler PATH --unit LOGICAL.atto --test-id ID".into()),
         ("run",n) if n >= 4 => {
             let mut test_id = Path::new(arg(&a,3)?).file_stem().and_then(|s| s.to_str()).unwrap_or("guest").to_string();
             let mut node = std::env::var("ATTO_COVERAGE_NODE").unwrap_or_else(|_| "node".into());

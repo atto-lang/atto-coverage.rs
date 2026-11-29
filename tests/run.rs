@@ -68,3 +68,22 @@ fn unsuccessful_runner_never_supplies_eligible_evidence(){
     let e=exec::execute(&map("pay.map.json"),&fx("pay.wasm"),"t","no-such-atto-node-executable").err().unwrap();
     assert!(!e.to_string().is_empty());
 }
+
+#[test]
+fn source_pilot_rejects_invalid_unit_before_compilation() {
+    let d = db("source-pilot-invalid-unit");
+    for unit in ["", "/a.atto", "../a.atto", "a//b.atto", "a\\b.atto", "a.txt"] {
+        let e = exec::compile_and_record(&d, Path::new("missing.atto"), unit, "test",
+            Path::new("missing-compiler"), "node").err().unwrap().to_string();
+        assert!(e.contains("canonical relative"), "{unit}: {e}");
+        assert!(!d.exists());
+    }
+}
+
+#[test]
+fn source_pilot_rejects_missing_compiler_without_evidence() {
+    let d = db("source-pilot-missing-compiler");
+    assert!(exec::compile_and_record(&d, Path::new("missing.atto"), "a.atto", "test",
+        Path::new("missing-compiler-atto-coverage"), "node").is_err());
+    assert!(!d.exists());
+}
