@@ -22,6 +22,8 @@ jobs:
           python3 formal/web_policy_model.py
           node tests/web_browser.test.js
           python3 formal/counter_quiescence_model.py
+      - name: Bounded runner executable cases
+        run: python3 formal/bounded_runner.py
       - name: Rust versions
         run: rustc --version && cargo --version
       - name: Debug tests
