@@ -6,7 +6,20 @@ const bytes = readFileSync(0);
 const MAX_OUTPUT = 1024 * 1024;
 const MAX_COUNTERS = 1_000_000;
 const TIMEOUT_MS = 10_000;
-function guest(bytes, maxOutput, maxCounters) {
+// Optional, explicit host-only scalar input profile. Legacy execution is unchanged.
+const rawInputs = process.env.ATTO_COVERAGE_SCALAR_INPUTS_JSON;
+let scalarInputs = null;
+if (rawInputs !== undefined) {
+  if (Buffer.byteLength(rawInputs) > 1024) throw Error('scalar input budget exceeded');
+  scalarInputs = JSON.parse(rawInputs);
+  if (!Array.isArray(scalarInputs) || scalarInputs.length > 16 ||
+      scalarInputs.some(v => typeof v !== 'string' || v.length > 20 ||
+        !/^(0|-?[1-9][0-9]*)$/.test(v) || BigInt(v).toString() !== v ||
+        BigInt(v) < -9223372036854775808n || BigInt(v) > 9223372036854775807n)) {
+    throw Error('invalid canonical i64 scalar inputs');
+  }
+}
+function guest(bytes, maxOutput, maxCounters, scalarInputs) {
   const mod = new WebAssembly.Module(bytes);
   let mem, outputBytes = 0, outputExceeded = false;
   const out = [];
@@ -47,9 +60,16 @@ function guest(bytes, maxOutput, maxCounters) {
   const inst = new WebAssembly.Instance(mod, { atto });
   mem = inst.exports.memory;
   if (typeof inst.exports.main !== 'function') throw Error('missing main');
-  let ret = null, trap = null;
-  try { ret = String(inst.exports.main()); }
+  if (scalarInputs !== null && inst.exports.main.length !== scalarInputs.length)
+    throw Error('scalar argument arity mismatch');
+  let ret = null, trap = null, result;
+  try { result = scalarInputs === null ? inst.exports.main() : inst.exports.main(...scalarInputs.map(v => BigInt(v))); }
   catch (e) { trap = String(e && e.message || e).slice(0, 200); }
+  if (trap === null) {
+    if (scalarInputs !== null && typeof result !== 'bigint')
+      throw Error('scalar profile requires BigInt result');
+    ret = String(result);
+  }
   if (outputExceeded) throw Error('guest output budget exceeded');
   const names = Object.keys(inst.exports).filter(n => n.startsWith('__atto_cov_'));
   if (names.length > maxCounters) throw Error('counter budget exceeded');
@@ -70,10 +90,10 @@ function guest(bytes, maxOutput, maxCounters) {
   return { ret, trap, panic, stdout: out.join(''), counters };
 }
 const source = `import { parentPort, workerData } from 'node:worker_threads';
-try { parentPort.postMessage({ok: (${guest.toString()})(workerData.bytes, workerData.maxOutput, workerData.maxCounters)}); }
+try { parentPort.postMessage({ok: (${guest.toString()})(workerData.bytes, workerData.maxOutput, workerData.maxCounters, workerData.scalarInputs)}); }
 catch(e) { parentPort.postMessage({error: String(e?.message || e).slice(0,200)}); }`;
 const worker = new Worker(new URL('data:text/javascript,' + encodeURIComponent(source)), {
-  workerData: { bytes, maxOutput: MAX_OUTPUT, maxCounters: MAX_COUNTERS },
+  workerData: { bytes, maxOutput: MAX_OUTPUT, maxCounters: MAX_COUNTERS, scalarInputs },
   execArgv: [], resourceLimits: { maxOldGenerationSizeMb: 128, maxYoungGenerationSizeMb: 16, stackSizeMb: 4 },
 });
 let finished = false;
