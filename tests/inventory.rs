@@ -9,14 +9,15 @@ fn site(id: &str, kind: &str, line: u32) -> Site {
 fn inventory() -> Inventory {
     Inventory { version:1, source_tree:"source-tree".into(),
         compiler_sha256:"b".repeat(64), config_sha256:"c".repeat(64),
-        backend:"llvm".into(), target:"linux".into(),
+        static_manifest_sha256:None, backend:"llvm".into(), target:"linux".into(),
         sites:vec![site("save/return","region",5),site("save/write/err","error",4),
             site("save/cleanup/err","cleanup",3),site("save/cleanup/ok","cleanup",3)] }
 }
 fn lowered(i:&Inventory) -> Map {
     Map { version:1, build:Build { source_tree:i.source_tree.clone(),
         artifact_sha256:"a".repeat(64), compiler_sha256:i.compiler_sha256.clone(),
-        config_sha256:i.config_sha256.clone(),backend:i.backend.clone(),target:i.target.clone() },
+        config_sha256:i.config_sha256.clone(),static_manifest_sha256:i.static_manifest_sha256.clone(),
+        backend:i.backend.clone(),target:i.target.clone() },
         sites:i.plan().unwrap().into_iter().map(|p|p.site).collect() }
 }
 
@@ -90,4 +91,24 @@ fn reference_producer_distinguishes_success_and_error_cleanup() {
     assert_eq!(bank.iter().map(|c|c.snapshot_after_quiescence().unwrap()).collect::<Vec<_>>(),vec![0,1,1,0]);
     assert_eq!(save(true),Err(()));
     assert_eq!(bank.iter().map(|c|c.snapshot_after_quiescence().unwrap()).collect::<Vec<_>>(),vec![1,1,1,1]);
+}
+
+#[test]
+fn index_manifest_is_bound_to_independent_inventory() {
+    let mut i=inventory();
+    let legacy=lowered(&i);
+    let json=serde_json::to_value(&i).unwrap();
+    assert!(json.get("static_manifest_sha256").is_none());
+    assert!(serde_json::from_value::<Inventory>(json).unwrap().verify_lowered_map(&legacy).is_ok());
+    i.static_manifest_sha256=Some("d".repeat(64));
+    let linked=lowered(&i);
+    assert!(i.verify_lowered_map(&linked).is_ok());
+    assert_ne!(legacy.id().unwrap(),linked.id().unwrap());
+    assert!(i.verify_lowered_map(&legacy).is_err());
+    assert!(inventory().verify_lowered_map(&linked).is_err());
+    let mut wrong=linked.clone();
+    wrong.build.static_manifest_sha256=Some("e".repeat(64));
+    assert!(i.verify_lowered_map(&wrong).is_err());
+    i.static_manifest_sha256=Some("bad".into());
+    assert!(i.plan().is_err());
 }

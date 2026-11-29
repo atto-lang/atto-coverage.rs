@@ -93,3 +93,23 @@ outcomes and counters, and verify stripped builds. LLVM and Wasm reference
 lanes are not atto-source.llvm or atto-source.wasm implementation evidence.
 Forge, Java, .NET, Rust, Cranelift, JS and HDL remain unqualified, as do
 real compiler instrumentation in LLVM and Wasm.
+
+
+## Linked AttoIndex identity and counter-bank lifecycle
+
+If a compiler emits index facts alongside instrumentation, the independent
+inventory and lowered map must both carry the same optional
+`static_manifest_sha256`. Missing, changed or invalid digests must not be
+accepted as equivalent to a linked build. Omitting the field remains compatible
+with unlinked v1 inventories. A matching digest is not authentication.
+
+Run `python3 formal/counter_quiescence_model.py` to explore a three-writer
+abstract sequentially consistent lifecycle: admit, record one hit, retire,
+seal and export. It checks that no writer is admitted after sealing, no
+admitted writer retires without its hit, no snapshot is exported before
+all admitted writers retire, and the exported bank remains immutable.
+All four final counts (0 through 3) must be reachable; late admission,
+skipped hit and early export mutants must be detected. This is a bounded
+reference model only: the existing relaxed-atomic Bank API still relies on
+caller-established quiescence, and no Rust memory-order or scheduler
+implementation proof is claimed.
