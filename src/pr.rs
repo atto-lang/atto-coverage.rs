@@ -53,6 +53,23 @@ fn eligible_tests(db: &Connection, id: &str) -> Result<BTreeSet<String>> {
     if rows.len() > MAX_SITES { return Err("eligible test ID budget exceeded".into()); }
     Ok(rows.into_iter().collect())
 }
+// Advisory only: same test IDs may conceal failed, incomplete or duplicate
+// receipts. Saturation and failed assertions also disqualify a clean cohort.
+fn clean_cohort(db: &Connection, id: &str) -> Result<bool> {
+    let count: i64 = db.query_row("SELECT COUNT(*) FROM (SELECT 1 FROM cov_runs WHERE map_id=?1 LIMIT 100001)",
+        [id], |r| r.get(0))?;
+    if count > 100000 { return Err("clean cohort receipt budget exceeded".into()); }
+    let clean: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM cov_runs WHERE map_id=?1)
+        AND NOT EXISTS(SELECT 1 FROM cov_runs r WHERE r.map_id=?1 GROUP BY r.test_id
+          HAVING COUNT(*)!=1 OR SUM(CASE WHEN r.complete=1 AND r.passed=1
+            AND r.lost_events='0'
+            AND NOT EXISTS(SELECT 1 FROM cov_hits h WHERE h.map_id=r.map_id AND h.run_id=r.run_id AND h.count=4294967295)
+            AND NOT EXISTS(SELECT 1 FROM cov_assertions a WHERE a.map_id=r.map_id AND a.run_id=r.run_id AND a.passed=0)
+            THEN 1 ELSE 0 END)!=1)",
+        [id], |r| r.get(0))?;
+    Ok(clean)
+}
 fn observation(s: Option<&SiteEvidence>, eligible: bool) -> &'static str {
     match s {
         None => "absent_from_declared_map",
@@ -94,11 +111,13 @@ pub fn analyze(db: &Connection, a: &[String]) -> Result<Value> {
     let bt=eligible_tests(&tx,&a[0])?;
     let ht=eligible_tests(&tx,&a[1])?;
     let comparable_ids=!bt.is_empty() && bt==ht;
+    let clean_cohorts=comparable_ids && clean_cohort(&tx,&a[0])? && clean_cohort(&tx,&a[1])?;
     let base_only_test_ids:Vec<_>=bt.difference(&ht).cloned().collect();
     let head_only_test_ids:Vec<_>=ht.difference(&bt).cloned().collect();
     let mut changes=delta(&bs,&hs,be,he);
     for change in &mut changes {
         change["same_test_id_set_hit_loss"]=json!(comparable_ids && change["observed_hit_loss"]==true);
+        change["clean_cohort_hit_loss"]=json!(clean_cohorts && change["observed_hit_loss"]==true);
     }
     tx.commit()?;
     Ok(json!({"schema":"atto-pr-coverage-delta-v1","base_map":a[0],"head_map":a[1],
@@ -107,7 +126,7 @@ pub fn analyze(db: &Connection, a: &[String]) -> Result<Value> {
         "compiler_sha256":b.build.compiler_sha256,"config_sha256":b.build.config_sha256,
         "base_artifact_sha256":b.build.artifact_sha256,"head_artifact_sha256":h.build.artifact_sha256,
         "base_has_eligible_run":be,"head_has_eligible_run":he,"changes":changes,
-        "same_nonempty_eligible_test_id_set":comparable_ids,"base_only_test_ids":base_only_test_ids,"head_only_test_ids":head_only_test_ids,
+        "same_nonempty_eligible_test_id_set":comparable_ids,"same_clean_receipt_cohorts":clean_cohorts,"base_only_test_ids":base_only_test_ids,"head_only_test_ids":head_only_test_ids,
         "merge_eligible":false,"scope":"declared map identities and observed hits only; no test-inventory equivalence, producer attestation, fresh GitHub refs or semantic proof"}))
 }
 /// Operator-selected local database. No arbitrary query or remote execution.
@@ -160,6 +179,14 @@ mod tests {
         assert_eq!(same["config_sha256"],"c".repeat(64));
         assert_eq!(same["head_artifact_sha256"],"a".repeat(64));
         assert_eq!(same["changes"][0]["same_test_id_set_hit_loss"],true);
+        assert_eq!(same["same_clean_receipt_cohorts"],true);
+        assert_eq!(same["changes"][0]["clean_cohort_hit_loss"],true);
+        let mut failed=receipt("failed_retry",&head,vec![0]); failed.passed=false;
+        store.import_run(&failed).unwrap();
+        let retry=analyze(&store.conn,&args).unwrap();
+        assert_eq!(retry["same_nonempty_eligible_test_id_set"],true);
+        assert_eq!(retry["same_clean_receipt_cohorts"],false);
+        assert_eq!(retry["changes"][0]["clean_cohort_hit_loss"],false);
         let mut extra=receipt("extra",&head,vec![0]); extra.test_id="different".into();
         store.import_run(&extra).unwrap();
         let different=analyze(&store.conn,&args).unwrap();
