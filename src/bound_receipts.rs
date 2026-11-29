@@ -1,5 +1,6 @@
 //! Host-side, content-bound run receipts. Not producer authentication.
-use crate::{deny,sha256,Map,Result,Run,Store,VERSION};
+use crate::{deny,digest,sha256,Map,Result,Run,Store,VERSION};
+use crate::qualification::QualificationPolicy;
 use serde::{Deserialize,Serialize};
 use sha2::{Digest,Sha256};
 use serde_json::{json,Value};
@@ -64,6 +65,14 @@ impl Store {
     /// Separate structural receipt gate, not site/semantic qualification.
     /// Expected inventory must be independently established by the caller.
     pub fn review_bound_receipts(&self,p:&BoundPolicy)->Result<Value>{
+        self.with_query_budget(|| {
+            let tx=self.conn.unchecked_transaction()?;
+            let report=self.review_bound_receipts_in(&tx,p)?;
+            tx.commit()?;
+            Ok(report)
+        })
+    }
+    pub(crate) fn review_bound_receipts_in(&self,tx:&rusqlite::Transaction<'_>,p:&BoundPolicy)->Result<Value>{
         if p.version!=VERSION||!sha256(&p.map_id)||!sha256(&p.inventory_sha256)||!sha256(&p.artifact_sha256)
             ||!matches!(p.source_tree.len(),40|64)||!p.source_tree.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))
             ||p.source_tree.bytes().all(|b|b==b'0')||p.expected_tests.is_empty()||p.expected_tests.len()>4096{
@@ -78,8 +87,7 @@ impl Store {
                 return deny("invalid or duplicate expected test");
             }
         }
-        self.with_query_budget(||{
-            let tx=self.conn.unchecked_transaction()?;
+        {
             let payload:String=tx.query_row("SELECT payload FROM cov_maps WHERE map_id=?1",[&p.map_id],|r|r.get(0))?;
             let map:Map=serde_json::from_str(&payload)?;
             if map.id()?!=p.map_id||map.build.source_tree!=p.source_tree||map.build.artifact_sha256!=p.artifact_sha256{
@@ -128,10 +136,48 @@ impl Store {
                 "inventory_sha256":p.inventory_sha256,"artifact_sha256":p.artifact_sha256,"expected_tests_sha256":p.expected_tests_sha256,"tests":tests,
                 "unexpected_tests":unexpected,"declared_inventory_match":all,"g8_certified":false,
                 "merge_eligible":false,"scope":"declared content bindings only; independent inventory completeness, producer authenticity and semantic/site qualification not established"});
+            Ok(report)
+        }
+    }
+    /// Evaluate both gates in one database snapshot. A declared policy match
+    /// is not producer authentication, execution attestation, or merge authority.
+    pub fn qualify_bound_semantic(&self,p:&CombinedPolicy)->Result<Value>{
+        if p.version!=VERSION || p.bound.map_id!=p.semantic.map_id{
+            return deny("combined policy version or map mismatch");
+        }
+        let bound_ids:BTreeSet<_>=p.bound.expected_tests.iter().map(|t|t.test_id.as_str()).collect();
+        let semantic_ids:BTreeSet<_>=p.semantic.expected_tests.iter().map(String::as_str).collect();
+        if bound_ids!=semantic_ids||bound_ids.len()!=p.bound.expected_tests.len()
+            ||semantic_ids.len()!=p.semantic.expected_tests.len(){
+            return deny("combined policy expected test mismatch");
+        }
+        self.with_query_budget(||{
+            let tx=self.conn.unchecked_transaction()?;
+            let bound=self.review_bound_receipts_in(&tx,&p.bound)?;
+            let semantic=self.qualify_in(&tx,&p.semantic)?;
+            let passed=bound["declared_inventory_match"]==true
+                && semantic["policy_gate"]==true && semantic["semantic_gate"]==true;
+            let report=json!({
+                "schema":"atto-pr-combined-qualification-v1",
+                "map_id":p.bound.map_id,
+                "combined_policy_sha256":digest(p)?,
+                "declared_combined_gate":passed,
+                "bound":bound,"semantic":semantic,
+                "g8_certified":false,"merge_eligible":false,
+                "scope":"one SQLite snapshot; declared receipts, sites and assertions only; no execution authenticity or obligation completeness"
+            });
             tx.commit()?;
             Ok(report)
         })
     }
+}
+
+#[derive(Clone,Debug,Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CombinedPolicy {
+    pub version:u32,
+    pub bound:BoundPolicy,
+    pub semantic:QualificationPolicy,
 }
 
 #[cfg(test)]
@@ -152,6 +198,53 @@ mod tests{
         for bad in ["a b","a\\b","a\n","é","漢","🙂","a\u{200b}"] {
             assert!(!portable_id(bad));
         }
+    }
+    #[test]
+    fn combined_gate_requires_same_inventory_and_asserted_site(){
+        use crate::{Assertion,qualification::{QualificationPolicy,RequiredAssertion}};
+        let mut store=Store::open(Path::new(":memory:")).unwrap();
+        let map=Map{version:1,build:Build{source_tree:"a".repeat(40),artifact_sha256:"b".repeat(64),
+            compiler_sha256:"c".repeat(64),config_sha256:"d".repeat(64),static_manifest_sha256:None,
+            backend:"rs".into(),target:"wasm32".into()},sites:vec![Site{semantic_id:"cleanup".into(),
+            kind:"cleanup".into(),symbol:"f".into(),file:"f.atto".into(),line:1,column:1}]};
+        let id=store.import_map(&map).unwrap();
+        let expected_tests=vec![ExpectedTest{test_id:"t".into(),test_sha256:"e".repeat(64)}];
+        let p=CombinedPolicy{version:1,bound:BoundPolicy{version:1,map_id:id.clone(),
+            source_tree:"a".repeat(40),inventory_sha256:"f".repeat(64),artifact_sha256:"b".repeat(64),
+            expected_tests_sha256:expected_tests_digest(&expected_tests).unwrap(),expected_tests},
+            semantic:QualificationPolicy{version:1,map_id:id.clone(),expected_tests:vec!["t".into()],
+            required_kinds:vec!["cleanup".into()],required_assertions:vec![RequiredAssertion{
+                semantic_id:"cleanup".into(),test_id:"t".into(),contract_id:"exactly_once".into()}]}};
+        let mut receipt=BoundRun{run:Run{version:1,run_id:"r".into(),map_id:id.clone(),test_id:"t".into(),
+            complete:true,passed:true,lost_events:0,hits:vec![1],assertions:vec![]},
+            binding:Binding{test_sha256:"e".repeat(64),inventory_sha256:"f".repeat(64),artifact_sha256:"b".repeat(64)}};
+        store.import_bound_run(&receipt).unwrap();
+        let report=store.qualify_bound_semantic(&p).unwrap();
+        assert_eq!(report["bound"]["declared_inventory_match"],true);
+        assert_eq!(report["semantic"]["policy_gate"],true);
+        assert_eq!(report["declared_combined_gate"],false);
+        let mut other=p.clone();
+        other.semantic.expected_tests=vec!["different".into()];
+        assert!(store.qualify_bound_semantic(&other).is_err());
+        other=p.clone();other.semantic.map_id="0".repeat(64);
+        assert!(store.qualify_bound_semantic(&other).is_err());
+        let mut fresh=Store::open(Path::new(":memory:")).unwrap();
+        fresh.import_map(&map).unwrap();
+        receipt.run.assertions.push(Assertion{ordinal:0,contract_id:"exactly_once".into(),passed:true});
+        fresh.import_bound_run(&receipt).unwrap();
+        let report=fresh.qualify_bound_semantic(&p).unwrap();
+        assert_eq!(report["declared_combined_gate"],true);
+        assert_eq!(report["merge_eligible"],false);
+        receipt.run.run_id="retry".into();
+        fresh.import_bound_run(&receipt).unwrap();
+        assert_eq!(fresh.qualify_bound_semantic(&p).unwrap()["declared_combined_gate"],false);
+        // Legacy evidence cannot satisfy the bound gate despite semantic pass.
+        let mut legacy=Store::open(Path::new(":memory:")).unwrap();
+        legacy.import_map(&map).unwrap();
+        legacy.import_run(&receipt.run).unwrap();
+        let report=legacy.qualify_bound_semantic(&p).unwrap();
+        assert_eq!(report["semantic"]["semantic_gate"],true);
+        assert_eq!(report["declared_combined_gate"],false);
     }
     #[test]
     fn atomic_binding_replay_and_inventory_review(){
