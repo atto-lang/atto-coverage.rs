@@ -157,6 +157,9 @@ impl Store {
     }
     pub fn import_bound_run(&mut self, receipt:&bound_receipts::BoundRun)->Result<()> {
         receipt.binding.validate()?;
+        if !bound_receipts::portable_id(&receipt.run.run_id) || !bound_receipts::portable_id(&receipt.run.test_id) {
+            return deny("invalid portable bound test or run ID");
+        }
         self.import_run_inner(&receipt.run,Some(&receipt.binding))
     }
     fn import_run_inner(&mut self, run: &Run, binding:Option<&bound_receipts::Binding>) -> Result<()> {
