@@ -12,6 +12,7 @@ jobs:
           python3 formal/qualification_model.py
           python3 formal/assertions_model.py
           node formal/wasm_probe_model.js
+          node formal/runner_abi_model.mjs
       - name: Rust versions
         run: rustc --version && cargo --version
       - name: Debug tests
