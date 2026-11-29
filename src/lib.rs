@@ -231,3 +231,5 @@ impl Store {
 }
 
 pub mod aql;
+
+pub mod service;
