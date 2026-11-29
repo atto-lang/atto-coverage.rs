@@ -205,6 +205,7 @@ fn priority_ids(ids: &[String], allow_empty: bool) -> Result<BTreeSet<String>> {
 pub fn prioritize_tests(db: &Connection, request: &TestPriorityRequest) -> Result<Value> {
     let expected = priority_ids(&request.expected_tests, false)?;
     let affected = priority_ids(&request.affected_sites, true)?;
+    if request.source_tree.bytes().all(|b|b==b'0') {return Err("zero tree identity".into());}
     let tx = db.unchecked_transaction()?;
     let version:i64=tx.query_row("SELECT version FROM cov_schema WHERE singleton=1", [], |r|r.get(0))?;
     if version!=1 { return Err("unsupported coverage schema".into()); }
@@ -215,7 +216,7 @@ pub fn prioritize_tests(db: &Connection, request: &TestPriorityRequest) -> Resul
     let ordinals:BTreeSet<i64>=map.sites.iter().enumerate()
         .filter(|(_,site)|affected.contains(&site.semantic_id)).map(|(i,_)|i as i64).collect();
     let receipts = {
-        let mut q=tx.prepare("SELECT test_id, COUNT(*), SUM(CASE WHEN complete=1 AND passed=1 AND lost_events='0' THEN 1 ELSE 0 END) FROM cov_runs WHERE map_id=?1 GROUP BY test_id ORDER BY test_id LIMIT 100001")?;
+        let mut q=tx.prepare("SELECT test_id, COUNT(*), SUM(CASE WHEN complete=1 AND passed=1 AND lost_events='0' AND NOT EXISTS (SELECT 1 FROM cov_hits h WHERE h.run_id=cov_runs.run_id AND h.map_id=cov_runs.map_id AND h.count=4294967295) THEN 1 ELSE 0 END) FROM cov_runs WHERE map_id=?1 GROUP BY test_id ORDER BY test_id LIMIT 100001")?;
         let rows=q.query_map([&request.map_id],|r|Ok((r.get::<_,String>(0)?,(r.get::<_,i64>(1)?,r.get::<_,i64>(2)?))))?
             .collect::<rusqlite::Result<BTreeMap<_,_>>>()?;
         if rows.len()>MAX_SITES {return Err("receipt inventory budget exceeded".into());}
@@ -253,9 +254,10 @@ pub fn prioritize_tests(db: &Connection, request: &TestPriorityRequest) -> Resul
         "reason":match tier {0=>"missing_or_invalid_receipt",1=>"historical_affected_site_hit",_=>"no_eligible_affected_site_hit"}
     })).collect();
     let inventory_sha256=crate::digest(&expected)?;
+    let affected_sites_sha256=crate::digest(&affected)?;
     let report=json!({"schema":"atto-pr-test-priority-v1","map_id":request.map_id,
         "source_tree":request.source_tree,"static_manifest_sha256":request.static_manifest_sha256,
-        "expected_test_ids_sha256":inventory_sha256,"ordered_tests":ordered_tests,
+        "expected_test_ids_sha256":inventory_sha256,"affected_sites_sha256":affected_sites_sha256,"ordered_tests":ordered_tests,
         "unknown_affected_sites":unknown_sites,"affected_sites_without_eligible_expected_test":unobserved_sites,
         "unexpected_historical_test_ids":unexpected_tests,"full_inventory_required":true,
         "can_skip_tests":false,"merge_eligible":false,
