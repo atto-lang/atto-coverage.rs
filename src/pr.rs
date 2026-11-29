@@ -16,8 +16,8 @@ fn load(db: &Connection, id: &str, expected_tree: &str, manifest: &str) -> Resul
     if !hex(id,64) || !tree(expected_tree) || !hex(manifest,64) {
         return Err("invalid map/tree/manifest identity".into());
     }
-    let payload: String = db.query_row("SELECT payload FROM cov_maps WHERE map_id=?1", [id], |r| r.get(0))?;
-    let m: Map = serde_json::from_str(&payload)?;
+    let m = crate::verified_map(db, id)?;
+    crate::verify_receipt_consistency(db, id)?;
     if m.sites.len() > MAX_SITES || m.id()? != id || m.build.source_tree != expected_tree
         || m.build.static_manifest_sha256.as_deref() != Some(manifest) {
         return Err("map budget exceeded or exact identity mismatch".into());
