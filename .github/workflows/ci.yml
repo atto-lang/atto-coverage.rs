@@ -74,3 +74,11 @@ jobs:
         run: |
           z3 formal/actor_aggregate.smt2 > /tmp/aggregate-results
           printf '%s\n' unsat unsat unsat unsat unsat sat sat | diff - /tmp/aggregate-results
+      - name: Prove full-width quiescent bank word invariants
+        run: |
+          z3 -smt2 formal/quiescent_word.smt2 > /tmp/quiescent-word-results
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat sat | diff - /tmp/quiescent-word-results
+      - name: Prove full-width quiescent bank transition composition
+        run: |
+          z3 -smt2 formal/quiescent_composition.smt2 > /tmp/quiescent-composition-results
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat | diff - /tmp/quiescent-composition-results
