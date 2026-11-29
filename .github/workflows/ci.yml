@@ -20,3 +20,14 @@ jobs:
       - name: Counter runtime check
         run: cargo check -p atto-coverage-runtime --release
 
+
+  reference-lowering:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Native and Wasm tools
+        run: clang --version && wasm-ld --version && node --version && nm --version
+      - name: Execute bounded LLVM and Wasm reference oracle
+        run: python3 formal/native_probe_model.py
+      - name: Reject deliberately broken probes and cleanup
+        run: python3 formal/probe_mutations.py
