@@ -38,10 +38,16 @@ const names=Object.keys(inst.exports).filter(n=>n.startsWith('__atto_cov_'));
 const counters=[];
 for(let i=0;i<names.length;i++){
   const g=inst.exports[`__atto_cov_${i}`];
-  // attoc exports i64 counters (BigInt in JS) saturating at u32::MAX; accept i32 too.
   if(!(g instanceof WebAssembly.Global)) throw Error('invalid or sparse coverage counter');
-  const v=typeof g.value==='bigint'?g.value:(Number.isInteger(g.value)?BigInt(g.value):-1n);
-  if(v<0n||v>4294967295n) throw Error('coverage counter outside u32 range');
-  counters.push(Number(v));
+  const v=g.value;
+  // i32 globals are exposed as signed Numbers; i64 producers use a nonnegative BigInt.
+  if(typeof v==='bigint'){
+    if(v<0n || v>0xffffffffn) throw Error('coverage counter outside u32 range');
+    counters.push(Number(v));
+  }else if(typeof v==='number' && Number.isInteger(v) && v>=-2147483648 && v<=2147483647){
+    counters.push(v>>>0);
+  }else{
+    throw Error('invalid coverage counter representation');
+  }
 }
 console.log(JSON.stringify({ ret, trap, panic: inst.exports.panic_code ? inst.exports.panic_code.value : 0, stdout: out.join(''), counters }));
