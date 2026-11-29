@@ -31,3 +31,5 @@ jobs:
         run: python3 formal/native_probe_model.py
       - name: Reject deliberately broken probes and cleanup
         run: python3 formal/probe_mutations.py
+      - name: Prove bounded reference invariants with Z3
+        run: python3 formal/check_smt.py
