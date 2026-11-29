@@ -13,6 +13,7 @@ jobs:
           python3 proofs/portable_ids.py
           python3 -O proofs/portable_ids.py
           python3 proofs/bound-receipt-model.py
+          python3 -O proofs/bound-receipt-model.py
           python3 proofs/bound_test_set.py
           python3 -O proofs/bound_test_set.py
           python3 formal/host_watchdog_model.py
