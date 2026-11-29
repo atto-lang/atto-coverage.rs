@@ -103,6 +103,49 @@ pub struct Assertion {
     pub passed: bool,
 }
 
+// Check the denormalized projection against the content-addressed map in
+// the caller's existing SQLite snapshot. This detects accidental corruption
+// or mismatched materialization, not an authenticated database or producer.
+pub(crate) fn verified_map(conn: &Connection, id: &str) -> Result<Map> {
+    if !sha256(id) { return deny("invalid map ID"); }
+    let (payload, backend, target, tree, count): (String, String, String, String, i64) =
+        conn.query_row("SELECT payload,backend,target,source_tree,site_count FROM cov_maps WHERE map_id=?1",
+            [id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)))?;
+    let map: Map = serde_json::from_str(&payload)?;
+    if map.id()? != id || count != map.sites.len() as i64 ||
+        backend != map.build.backend || target != map.build.target || tree != map.build.source_tree {
+        return deny("map identity or metadata mismatch");
+    }
+    let mut stmt = conn.prepare("SELECT ordinal,semantic_id,kind,symbol,file,line,column_no FROM cov_sites WHERE map_id=?1 ORDER BY ordinal")?;
+    let mut rows = stmt.query([id])?;
+    for (i, site) in map.sites.iter().enumerate() {
+        let row = rows.next()?.ok_or("missing materialized coverage site")?;
+        if row.get::<_,i64>(0)? != i as i64 ||
+            row.get::<_,String>(1)? != site.semantic_id || row.get::<_,String>(2)? != site.kind ||
+            row.get::<_,String>(3)? != site.symbol || row.get::<_,String>(4)? != site.file ||
+            row.get::<_,u32>(5)? != site.line || row.get::<_,u32>(6)? != site.column {
+            return deny("materialized coverage site differs from map");
+        }
+    }
+    if rows.next()?.is_some() { return deny("unexpected materialized coverage site"); }
+    Ok(map)
+}
+
+// Reject internally contradictory persisted receipts, even if a different
+// run covers the same site. Ordinary failed/incomplete receipts remain
+// reportable. This does not authenticate receipt provenance or fingerprints.
+pub(crate) fn verify_receipt_consistency(conn: &Connection, id: &str) -> Result<()> {
+    let inconsistent: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM cov_runs r WHERE r.map_id=?1 AND (
+            (r.complete=1 AND (r.lost_events!='0' OR EXISTS(
+              SELECT 1 FROM cov_hits h WHERE h.run_id=r.run_id AND h.map_id=r.map_id AND h.count=4294967295)))
+            OR (r.passed=1 AND EXISTS(
+              SELECT 1 FROM cov_assertions a WHERE a.run_id=r.run_id AND a.map_id=r.map_id AND a.passed=0))))",
+        [id], |r| r.get(0))?;
+    if inconsistent { return deny("contradictory materialized coverage receipt"); }
+    Ok(())
+}
+
 const SCHEMA: &str = include_str!("schema.sql");
 pub struct Store { conn: Connection }
 impl Store {
@@ -139,6 +182,7 @@ impl Store {
         let existing: Option<String> = tx.query_row("SELECT payload FROM cov_maps WHERE map_id=?1", [&id], |r| r.get(0)).optional()?;
         if let Some(old) = existing {
             if old != json { return deny("map identity collision"); }
+            verified_map(&tx, &id)?;
         } else {
             tx.execute("INSERT INTO cov_maps(map_id,payload,backend,target,source_tree,site_count) VALUES (?1,?2,?3,?4,?5,?6)",
                 params![id,json,map.build.backend,map.build.target,map.build.source_tree,map.sites.len() as i64])?;
@@ -203,8 +247,9 @@ impl Store {
         Ok(rows)
     }
     pub fn summary(&self, map: &str) -> Result<serde_json::Value> {
-        self.check_map(map)?;
         let tx=self.conn.unchecked_transaction()?;
+        let declared = verified_map(&tx, map)?.sites.len() as i64;
+        verify_receipt_consistency(&tx, map)?;
         let (total,covered): (i64,i64) = tx.query_row(
             "SELECT COUNT(*),COALESCE(SUM(CASE WHEN EXISTS(SELECT 1 FROM cov_eligible_hits h WHERE h.map_id=s.map_id AND h.ordinal=s.ordinal) THEN 1 ELSE 0 END),0) FROM cov_sites s WHERE s.map_id=?1",
             [map], |r| Ok((r.get(0)?,r.get(1)?)))?;
@@ -216,7 +261,7 @@ impl Store {
         drop(stmt);
         tx.commit()?;
         Ok(serde_json::json!({"map_id":map,"total":total,"covered":covered,"runs":runs,"failed_or_incomplete_runs":bad,
-            "declared_sites_gate": total>0 && total==covered && runs>0 && bad==0,
+            "declared_sites_gate": total>0 && total==declared && total==covered && runs>0 && bad==0,
             "g8_certified":false,"kinds":kinds,"scope":"declared sites only; compiler completeness, receipt authenticity and correctness not established"}))
     }
     pub fn uncovered(&self, map: &str, after: i64, limit: u32) -> Result<Vec<serde_json::Value>> {
