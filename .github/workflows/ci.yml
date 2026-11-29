@@ -15,3 +15,6 @@ jobs:
         run: cargo test --workspace --release
       - name: Counter runtime check
         run: cargo check -p atto-coverage-runtime --release
+
+      - name: Bounded relational and counter model
+        run: python3 formal/qualification_model.py
