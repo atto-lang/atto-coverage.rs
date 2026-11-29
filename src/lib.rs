@@ -5,6 +5,7 @@ pub mod inventory;
 pub mod exec;
 pub mod pr;
 pub mod bound_receipts;
+pub mod closed_contract;
 
 use rusqlite::{params, Connection, OptionalExtension, OpenFlags};
 use serde::{Deserialize, Serialize};
