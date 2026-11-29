@@ -31,13 +31,13 @@ fn read_sites(db: &Connection, id: &str, m: &Map) -> Result<(bool, BTreeMap<Stri
         "SELECT EXISTS(SELECT 1 FROM cov_runs WHERE map_id=?1 AND complete=1 AND passed=1 AND lost_events='0')",
         [id], |r| r.get(0))?;
     let mut stmt = db.prepare("SELECT ordinal,semantic_id,kind,symbol,covered FROM cov_index_sites_v1 WHERE map_id=?1 ORDER BY ordinal LIMIT 100001")?;
-    let rows = stmt.query_map([id], |r| Ok((r.get::<_,usize>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,bool>(4)?)))?
+    let rows = stmt.query_map([id], |r| Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,bool>(4)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     if rows.len() != m.sites.len() { return Err("map/site count mismatch".into()); }
     let mut out = BTreeMap::new();
     for (i,(ordinal,key,kind,symbol,observed)) in rows.into_iter().enumerate() {
         let s = &m.sites[i];
-        if ordinal != i || key != s.semantic_id || kind != s.kind || symbol != s.symbol || (observed && !eligible) {
+        if ordinal != i as i64 || key != s.semantic_id || kind != s.kind || symbol != s.symbol || (observed && !eligible) {
             return Err("map/site identity mismatch".into());
         }
         out.insert(key,SiteEvidence{kind,symbol,observed});
