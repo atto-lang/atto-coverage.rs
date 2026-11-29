@@ -11,6 +11,10 @@ jobs:
         run: |
           python3 formal/qualification_model.py
           python3 formal/assertions_model.py
+          node formal/wasm_probe_model.js
+          python3 formal/web_policy_model.py
+          node tests/web_browser.test.js
+          python3 formal/counter_quiescence_model.py
       - name: Rust versions
         run: rustc --version && cargo --version
       - name: Debug tests

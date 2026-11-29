@@ -11,6 +11,9 @@ pub struct Inventory {
     pub source_tree: String,
     pub compiler_sha256: String,
     pub config_sha256: String,
+    /// Optional AttoIndex digest from the same compilation; bound into the map identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub static_manifest_sha256: Option<String>,
     pub backend: String,
     pub target: String,
     pub sites: Vec<Site>,
@@ -31,6 +34,7 @@ impl Inventory {
                 artifact_sha256: artifact_sha256.into(),
                 compiler_sha256: self.compiler_sha256.clone(),
                 config_sha256: self.config_sha256.clone(),
+                static_manifest_sha256: self.static_manifest_sha256.clone(),
                 backend: self.backend.clone(),
                 target: self.target.clone(),
             },

@@ -31,3 +31,26 @@ caller-owned export array. Saturation produces the existing loss sentinel.
 This is a compile-time storage API, not evidence that any compiler emits it.
 The exact-schema assertion oracle enumerates 512 combinations of receipt,
 hit and contract identity/eligibility plus the missing-hit FK control.
+
+## 2026-11-29 compiler integration slice
+
+Rust/Wasm [atto-source.rs #892](https://github.com/atto-lang/atto-source.rs/pull/892)
+now carries an opt-in typed-IR function-entry emission pilot (head
+5790c9e9f694d7a3d44f684d38015fc8ed23d0c6). Fixed instance-private i32 counters,
+saturation sentinel, getter functions instead of exported mutable storage.
+AOT code emission has no probe allocation, imports or runtime JIT requirement.
+The pilot is limited to checked synchronous scalar modules, and is not
+wired to the public compiler CLI or to the authenticated coverage collector.
+
+Local Node 22.16.0 executed formal/wasm_probe_model.js: 1,568/1,568 bounded
+actual Wasm schedules, 7,840 hit comparisons. This independently executes
+the same probe opcode sequence in a small constructed module; it does not
+execute the Rust emitter or prove the full Atto lowering. Exact compiler
+guest test execution is pending.
+
+Compiler-native index [atto-index.rs #5](https://github.com/atto-lang/atto-index.rs/pull/5)
+accepts explicit checked-body region keys. Region ordinals are build-scoped
+and can change after edits; overload identity and manifest binding are
+mandatory. No positional fallback. Java pilot #2136 lacks equivalent
+checked source-site IDs and spans. LLVM, Forge, Cranelift, .NET and JS
+instrumentation emitters are unqualified; unsupported is never a pass.
