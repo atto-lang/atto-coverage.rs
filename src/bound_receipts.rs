@@ -1,6 +1,7 @@
 //! Host-side, content-bound run receipts. Not producer authentication.
 use crate::{deny,sha256,Map,Result,Run,Store,VERSION};
 use serde::{Deserialize,Serialize};
+use sha2::{Digest,Sha256};
 use serde_json::{json,Value};
 use std::collections::{BTreeMap,BTreeSet};
 
@@ -39,7 +40,25 @@ pub struct BoundPolicy {
     pub source_tree:String,
     pub inventory_sha256:String,
     pub artifact_sha256:String,
+    pub expected_tests_sha256:String,
     pub expected_tests:Vec<ExpectedTest>,
+}
+/// Domain-separated, sorted test ID/content-hash projection. Distinct from
+/// the external inventory digest, which may cover additional harness inputs.
+pub fn expected_tests_digest(tests:&[ExpectedTest])->Result<String>{
+    if tests.is_empty()||tests.len()>4096{return deny("invalid expected test count");}
+    let mut ordered=BTreeMap::new();
+    for t in tests{
+        if !portable_id(&t.test_id)||!sha256(&t.test_sha256)
+            ||ordered.insert(t.test_id.as_str(),t.test_sha256.as_str()).is_some(){
+            return deny("invalid or duplicate expected test");
+        }
+    }
+    let rows:Vec<_>=ordered.into_iter().collect();
+    let mut hash=Sha256::new();
+    hash.update(b"atto-bound-test-set-v1\n");
+    hash.update(serde_json::to_vec(&rows)?);
+    Ok(format!("{:x}",hash.finalize()))
 }
 impl Store {
     /// Separate structural receipt gate, not site/semantic qualification.
@@ -49,6 +68,9 @@ impl Store {
             ||!matches!(p.source_tree.len(),40|64)||!p.source_tree.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))
             ||p.source_tree.bytes().all(|b|b==b'0')||p.expected_tests.is_empty()||p.expected_tests.len()>4096{
             return deny("invalid bound receipt policy");
+        }
+        if expected_tests_digest(&p.expected_tests)?!=p.expected_tests_sha256{
+            return deny("expected test-set digest mismatch");
         }
         let mut expected=BTreeMap::new();
         for t in &p.expected_tests{
@@ -103,7 +125,7 @@ impl Store {
                 tests.push(json!({"test_id":id,"status":status}));
             }
             let report=json!({"schema":"atto-pr-bound-receipt-review-v1","map_id":p.map_id,"source_tree":p.source_tree,
-                "inventory_sha256":p.inventory_sha256,"artifact_sha256":p.artifact_sha256,"tests":tests,
+                "inventory_sha256":p.inventory_sha256,"artifact_sha256":p.artifact_sha256,"expected_tests_sha256":p.expected_tests_sha256,"tests":tests,
                 "unexpected_tests":unexpected,"declared_inventory_match":all,"g8_certified":false,
                 "merge_eligible":false,"scope":"declared content bindings only; independent inventory completeness, producer authenticity and semantic/site qualification not established"});
             tx.commit()?;
@@ -143,7 +165,7 @@ mod tests{
             passed:true,lost_events:0,hits:vec![1],assertions:vec![]};
         let binding=Binding{test_sha256:"e".repeat(64),inventory_sha256:"f".repeat(64),artifact_sha256:"b".repeat(64)};
         let p=BoundPolicy{version:1,map_id:id,source_tree:"a".repeat(40),inventory_sha256:"f".repeat(64),
-            artifact_sha256:"b".repeat(64),expected_tests:vec![ExpectedTest{test_id:"t".into(),test_sha256:"e".repeat(64)}]};
+            artifact_sha256:"b".repeat(64),expected_tests_sha256:"801d8809662a7141064ffbdb856659f68a06e9aa598092e50256ddf2456f1b5e".into(),expected_tests:vec![ExpectedTest{test_id:"t".into(),test_sha256:"e".repeat(64)}]};
         assert_eq!(store.review_bound_receipts(&p).unwrap()["tests"][0]["status"],"missing");
         store.import_run(&run).unwrap();
         let mut receipt=BoundRun{run:run.clone(),binding};
@@ -162,6 +184,10 @@ mod tests{
         receipt.run.run_id="bad run".into();
         assert!(fresh.import_bound_run(&receipt).is_err());
         receipt.run.run_id="bound".into();
+        assert_eq!(expected_tests_digest(&p.expected_tests).unwrap(),p.expected_tests_sha256);
+        let mut stale=p.clone();
+        stale.expected_tests[0].test_sha256="0".repeat(64);
+        assert!(fresh.review_bound_receipts(&stale).is_err());
         let mut bad_policy=p.clone();
         bad_policy.expected_tests[0].test_id="t with space".into();
         assert!(fresh.review_bound_receipts(&bad_policy).is_err());
