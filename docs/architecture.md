@@ -75,3 +75,5 @@ of one bank are allowed, but a duplicate incarnation within a cohort is denied.
 The bounded serialized coordinator model explores normal stop, cancellation
 and panic, including failed cleanup, and is not an implementation of the
 scheduler or a weak-memory proof.
+
+The fixed-array and borrowed slice cohort entry points share one validator and saturating aggregation implementation. The slice adapter preserves caller-provided scratch/output and runtime-sized roster admission from #20, without copying counter arrays. actor_snapshot_into captures a sealed bank into caller-owned storage, avoiding a second counter array on the stack. This is a proposed consolidation of #20/#21, not a merged runtime guarantee. Rust tests exercise both adapters on the same reference vectors; independently executed finite Python cases are model evidence, not Rust execution.
