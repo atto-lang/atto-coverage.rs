@@ -82,3 +82,7 @@ jobs:
         run: |
           z3 -smt2 formal/quiescent_composition.smt2 > /tmp/quiescent-composition-results
           printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat | diff - /tmp/quiescent-composition-results
+      - name: Prove full-width three-slot actor roster admission
+        run: |
+          z3 -smt2 formal/actor_roster.smt2 > /tmp/actor-roster-results
+          printf '%s\n' unsat unsat unsat unsat sat sat sat | diff - /tmp/actor-roster-results
