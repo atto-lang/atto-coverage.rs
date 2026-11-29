@@ -104,11 +104,11 @@ impl Store {
                     let test_hash:Option<String>=row.get(5)?;
                     let inventory:Option<String>=row.get(6)?;
                     let artifact:Option<String>=row.get(7)?;
-                    let saturated:bool=row.get(8)?;
+                    let invalid_evidence:bool=row.get(8)?;
                     let status=if test_hash.is_none()||inventory.is_none()||artifact.is_none(){"unbound"}
                         else if test_hash.as_deref()!=Some(*want)||inventory.as_deref()!=Some(p.inventory_sha256.as_str())
                             ||artifact.as_deref()!=Some(p.artifact_sha256.as_str()){"identity_mismatch"}
-                        else if complete!=1||passed!=1||lost!="0"||saturated{"invalid_execution"}
+                        else if complete!=1||passed!=1||lost!="0"||invalid_evidence{"invalid_execution"}
                         else {"declared_match"};
                     observed.entry(test).or_default().push(status);
                 }
@@ -201,6 +201,10 @@ mod tests{
         let v=fresh.review_bound_receipts(&p).unwrap();
         assert_eq!(v["declared_inventory_match"],true);
         assert_eq!(v["merge_eligible"],false);
+        // SQL consistency check also covers legacy/external database writers.
+        fresh.conn.execute("INSERT INTO cov_assertions VALUES (?1,?2,0,'contradiction',0)",rusqlite::params![receipt.run.run_id,receipt.run.map_id]).unwrap();
+        assert_eq!(fresh.review_bound_receipts(&p).unwrap()["tests"][0]["status"],"invalid_execution");
+        fresh.conn.execute("DELETE FROM cov_assertions WHERE run_id=?1",[&receipt.run.run_id]).unwrap();
         receipt.binding.test_sha256="0".repeat(64);
         assert!(fresh.import_bound_run(&receipt).is_err());
         receipt.run.run_id="retry".into();
