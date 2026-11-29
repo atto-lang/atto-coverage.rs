@@ -153,6 +153,18 @@ mod tests{
         fresh.import_map(&map).unwrap();
         receipt.run.run_id="bound".into();
         let good=receipt.binding.clone();
+        for bad in ["", "test with space", "test/é", "test\\path"] {
+            receipt.run.test_id=bad.into();
+            assert!(fresh.import_bound_run(&receipt).is_err());
+            assert_eq!(fresh.review_bound_receipts(&p).unwrap()["tests"][0]["status"],"missing");
+        }
+        receipt.run.test_id="t".into();
+        receipt.run.run_id="bad run".into();
+        assert!(fresh.import_bound_run(&receipt).is_err());
+        receipt.run.run_id="bound".into();
+        let mut bad_policy=p.clone();
+        bad_policy.expected_tests[0].test_id="t with space".into();
+        assert!(fresh.review_bound_receipts(&bad_policy).is_err());
         receipt.binding.artifact_sha256="0".repeat(64);
         assert!(fresh.import_bound_run(&receipt).is_err());
         assert_eq!(fresh.review_bound_receipts(&p).unwrap()["tests"][0]["status"],"missing");
