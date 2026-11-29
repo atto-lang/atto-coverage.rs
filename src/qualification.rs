@@ -68,10 +68,8 @@ impl Store {
     pub fn qualify(&self, policy: &QualificationPolicy) -> Result<Value> {
         policy.validate()?;
         let tx = self.conn.unchecked_transaction()?;
-        let declared: i64 = tx.query_row(
-            "SELECT site_count FROM cov_maps WHERE map_id=?1",
-            [&policy.map_id], |r| r.get(0),
-        )?;
+        let declared = crate::verified_map(&tx, &policy.map_id)?.sites.len() as i64;
+        crate::verify_receipt_consistency(&tx, &policy.map_id)?;
         let mut stmt = tx.prepare(
             "SELECT test_id, COUNT(*), SUM(CASE WHEN complete=1 AND passed=1 AND lost_events='0' THEN 1 ELSE 0 END)
              FROM cov_runs WHERE map_id=?1 GROUP BY test_id ORDER BY test_id"
