@@ -6,6 +6,29 @@ use crate::{QuiescentBank, Snapshot, Writer};
 
 pub type Digest = [u8; 32];
 
+/// Serialized, allocation-free incarnation issuance. One non-resetting
+/// issuer must be owned by the coordinator for the entire session. Creating
+/// a second issuer, or restarting one in the same session, is not safe
+/// issuance; the type does not authenticate a session or its persistence.
+/// Deliberately neither Copy nor Clone. Exhaustion is terminal.
+pub struct IncarnationIssuer {
+    last: u64,
+}
+
+impl IncarnationIssuer {
+    pub const fn new() -> Self { Self { last: 0 } }
+    /// Reserve a fresh nonzero ID; a failed spawn must not return it.
+    pub fn issue(&mut self) -> Option<core::num::NonZeroU64> {
+        let next = self.last.checked_add(1)?;
+        self.last = next;
+        core::num::NonZeroU64::new(next)
+    }
+}
+impl Default for IncarnationIssuer {
+    fn default() -> Self { Self::new() }
+}
+
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ActorSnapshot<const N: usize> {
     pub incarnation: u64,
@@ -163,6 +186,23 @@ mod tests {
     fn receipt(incarnation: u64, hits: [u32; 2]) -> ActorSnapshot<2> {
         ActorSnapshot { incarnation, map: MAP, session: SESSION,
             status: if hits.contains(&MAX) { Snapshot::Saturated } else { Snapshot::Complete }, hits }
+    }
+
+    #[test]
+    fn session_issuer_never_wraps_or_reuses_an_id() {
+        let mut issuer = IncarnationIssuer::new();
+        for want in 1..=1024 {
+            assert_eq!(issuer.issue().unwrap().get(), want);
+        }
+        // Private state injection exercises the actual boundary without
+        // iterating through the entire u64 space.
+        let mut exhausted = IncarnationIssuer { last: u64::MAX - 2 };
+        assert_eq!(exhausted.issue().unwrap().get(), u64::MAX - 1);
+        assert_eq!(exhausted.issue().unwrap().get(), u64::MAX);
+        for _ in 0..3 {
+            assert!(exhausted.issue().is_none());
+            assert_eq!(exhausted.last, u64::MAX);
+        }
     }
 
     #[test]
