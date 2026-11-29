@@ -215,6 +215,55 @@ mod quiescent_tests {
     }
 
     #[test]
+    fn early_retirement_and_repeated_snapshots() {
+        let bank = QuiescentBank::<2>::new();
+        let empty = bank.admit().unwrap();
+        let partial = bank.admit().unwrap();
+        let last = bank.admit().unwrap();
+        drop(empty);
+        partial.hit::<0>();
+        drop(partial);
+        bank.seal();
+        let mut out = [71, 83];
+        for _ in 0..3 {
+            assert_eq!(bank.try_snapshot(&mut out), Snapshot::Pending);
+            assert_eq!(out, [71, 83]);
+        }
+        last.hit::<1>();
+        drop(last);
+        for _ in 0..3 {
+            assert_eq!(bank.try_snapshot(&mut out), Snapshot::Complete);
+            assert_eq!(out, [1, 1]);
+            out = [0, 0];
+        }
+        assert!(bank.admit().is_none());
+    }
+
+    #[test]
+    fn forgotten_lease_never_qualifies_a_snapshot() {
+        let bank = QuiescentBank::<1>::new();
+        let lease = bank.admit().unwrap();
+        lease.hit::<0>();
+        core::mem::forget(lease);
+        bank.seal();
+        let mut out = [19];
+        assert_eq!(bank.try_snapshot(&mut out), Snapshot::Pending);
+        assert_eq!(out, [19]);
+        assert!(bank.admit().is_none());
+    }
+
+    #[test]
+    fn zero_site_bank_still_requires_writer_retirement() {
+        let bank = QuiescentBank::<0>::new();
+        let lease = bank.admit().unwrap();
+        bank.seal();
+        let mut out = [];
+        assert_eq!(bank.try_snapshot(&mut out), Snapshot::Pending);
+        drop(lease);
+        assert_eq!(bank.try_snapshot(&mut out), Snapshot::Complete);
+    }
+
+    #[test]
     fn concurrent_writers_publish_before_join() {
         use self::std::sync::Barrier;
         use self::std::thread;
