@@ -41,3 +41,21 @@ using the last ordinal as after; tests using the last test ID as after.
 
 See [architecture](docs/architecture.md) for compiler/AttoIndex contracts
 and remaining release blockers.
+
+## Strict test-inventory gate
+
+    atto coverage qualify .atto/index/runtime.sqlite policy.json
+
+Supply the policy independently from the coverage producer (e.g. protected CI
+configuration). It must name the exact map ID, every expected test ID, and the
+coverage kinds that must exist for this target. Example shape (replace the ID):
+
+```json
+{"version":1,"map_id":"<64 lowercase hex digits>","expected_tests":["success","disk-full"],"required_kinds":["region","error","cleanup"]}
+```
+
+Every declared site must be hit; missing kinds, missing/unexpected tests,
+multiple receipts per test, and any failed or incomplete receipt fail the gate.
+Use a fresh evidence database for each qualification attempt. This is not a
+proof of compiler map completeness, test assertions or producer authenticity.
+A passing policy gate still reports `g8_certified: false`.
