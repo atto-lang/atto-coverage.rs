@@ -108,6 +108,11 @@ fn bounded_child(mut cmd: Command, bytes: Vec<u8>, timeout: std::time::Duration)
 }
 
 pub fn execute(map: &Map, wasm: &Path, test_id: &str, node: &str) -> Result<ExecOutcome> {
+    // Reserve space for the separator and the full u128 timestamp.
+    // Reject invalid test identities before starting any guest process.
+    if !crate::valid_id(test_id) || test_id.len() > 472 {
+        return Err("invalid or oversized test ID".into());
+    }
     const MAX_ARTIFACT:u64=128*1024*1024;
     let mut bytes=Vec::new();
     std::fs::File::open(wasm)?.take(MAX_ARTIFACT+1).read_to_end(&mut bytes)?;
