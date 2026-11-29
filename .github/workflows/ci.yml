@@ -6,7 +6,12 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Bounded evidence models
+        run: |
+          python3 formal/qualification_model.py
+          python3 formal/assertions_model.py
+          node formal/wasm_probe_model.js
       - name: Rust versions
         run: rustc --version && cargo --version
       - name: Debug tests
@@ -15,3 +20,4 @@ jobs:
         run: cargo test --workspace --release
       - name: Counter runtime check
         run: cargo check -p atto-coverage-runtime --release
+

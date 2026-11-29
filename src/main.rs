@@ -1,5 +1,9 @@
 #![forbid(unsafe_code)]
+mod local_aql;
+mod local_web;
+mod web_queries;
 use atto_coverage::{Map, Run, Store, Result};
+use atto_coverage::qualification::QualificationPolicy;
 use std::{fs::File, io::{self, BufRead, Read, Write}, path::Path};
 use serde_json::{json, Value};
 
@@ -10,7 +14,7 @@ fn load<T: serde::de::DeserializeOwned>(path: &str) -> Result<T> {
     if bytes.len() as u64 > MAX { return Err("input exceeds 128 MiB".into()); }
     Ok(serde_json::from_slice(&bytes)?)
 }
-fn arg(a: &[String], i: usize) -> Result<&str> {
+fn arg<'a>(a: &'a [String], i: usize) -> Result<&'a str> {
     a.get(i).map(String::as_str).ok_or_else(|| "missing argument".into())
 }
 fn run() -> Result<()> {
@@ -19,10 +23,29 @@ fn run() -> Result<()> {
         return Err("atto coverage: automatic instrumented build/test workflow is not implemented yet; use atto coverage --help for evidence commands".into());
     }
     if a.len()==1 && matches!(a[0].as_str(),"--help"|"-h"|"help") {
-        println!("atto coverage\n  import-map DB MAP_JSON\n  import-run DB RUN_JSON\n  list-maps DB\n  summary DB MAP_ID\n  gate DB MAP_ID\n  mcp DB\n  run DB MAP_JSON GUEST.wasm [--test-id ID] [--node PATH]\nAutomatic build/test workflow pending compiler integration.");
+        println!("atto coverage\n  import-map DB MAP_JSON\n  import-run DB RUN_JSON\n  list-maps DB\n  summary DB MAP_ID\n  gate DB MAP_ID\n  qualify DB POLICY_JSON\n  qualify-semantic DB POLICY_JSON\n  mcp DB\n  run DB MAP_JSON GUEST.wasm [--test-id ID] [--node PATH]\n  serve [--db PATH] [--port PORT]\n  query DB AQL\nAutomatic build/test workflow pending compiler integration.");
         return Ok(());
     }
     let cmd=arg(&a,0)?;
+    if cmd=="serve" {
+        let (mut db,mut port)=(".atto/index/runtime.sqlite".to_owned(),7401u16);
+        let mut flags=a[1..].iter();let mut seen=std::collections::HashSet::new();
+        while let Some(flag)=flags.next(){
+            if !seen.insert(flag.split('=').next().unwrap_or("")){return Err("duplicate serve flag".into());}
+            match flag.as_str(){
+                "--db"=>db=flags.next().ok_or("missing --db")?.clone(),
+                "--port"=>port=flags.next().ok_or("missing --port")?.parse()?,
+                _ if flag.starts_with("--port=")=>port=flag[7..].parse()?,
+                _=>return Err("usage: atto coverage serve [--db PATH] [--port PORT]".into()),
+            }
+        }
+        let store=Store::read_only(Path::new(&db))?;
+        return local_web::serve(port,"AttoCoverage",web_queries::schema(),|q|web_queries::query(&store,q)).map_err(Into::into);
+    }
+    if cmd=="query" && a.len()==3 {
+        let store=Store::read_only(Path::new(&a[1]))?;
+        println!("{}",web_queries::query(&store,&a[2])?);return Ok(());
+    }
     let db=Path::new(arg(&a,1)?);
     match (cmd,a.len()) {
         ("import-map",3) => println!("{}", Store::open(db)?.import_map(&load::<Map>(arg(&a,2)?)?)?),
@@ -33,6 +56,13 @@ fn run() -> Result<()> {
             let v=Store::read_only(db)?.summary(arg(&a,2)?)?;
             println!("{v}");
             if v["declared_sites_gate"] != true { return Err("declared site coverage gate failed".into()); }
+        }
+        ("qualify",3) | ("qualify-semantic",3) => {
+            let policy=load::<QualificationPolicy>(arg(&a,2)?)?;
+            let v=Store::read_only(db)?.qualify(&policy)?;
+            println!("{v}");
+            let gate=if cmd=="qualify-semantic" {"semantic_gate"} else {"policy_gate"};
+            if v[gate] != true { return Err("coverage qualification policy failed".into()); }
         }
         ("mcp",2) => serve(&Store::read_only(db)?)?,
         ("run",n) if n >= 4 => {
@@ -49,13 +79,14 @@ fn run() -> Result<()> {
             }
             println!("{}", atto_coverage::exec::run_and_record(db, &load::<Map>(arg(&a,2)?)?, Path::new(arg(&a,3)?), &test_id, &node)?);
         }
-        _ => return Err("usage: atto coverage {import-map|import-run|summary|gate} DB INPUT_OR_MAP_ID; atto coverage {mcp|list-maps} DB".into()),
+        _ => return Err("usage: atto coverage {import-map|import-run|summary|gate|qualify|qualify-semantic} DB INPUT_OR_MAP_ID; atto coverage {mcp|list-maps} DB".into()),
     }
     Ok(())
 }
 fn tools() -> Value {
     let map=json!({"type":"string","pattern":"^[a-f0-9]{64}$"});
     json!([
+        {"name":"atto_query","description":"Read-only AQL preview","inputSchema":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"],"additionalProperties":false}},
         {"name":"list_coverage_maps","description":"Discover exact coverage maps, paginated by map ID","inputSchema":{"type":"object","properties":{"after":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":1000}},"additionalProperties":false}},
         {"name":"coverage_summary","description":"Coverage of declared sites for one exact map; not a proof","inputSchema":{"type":"object","properties":{"map_id":map},"required":["map_id"],"additionalProperties":false}},
         {"name":"find_uncovered_sites","description":"Uncovered declared sites, paginated by ordinal","inputSchema":{"type":"object","properties":{"map_id":map,"after":{"type":"integer","minimum":-1},"limit":{"type":"integer","minimum":1,"maximum":1000}},"required":["map_id"],"additionalProperties":false}},
@@ -65,6 +96,10 @@ fn tools() -> Value {
 fn call(store: &Store, p: &Value) -> Result<Value> {
     let name=p["name"].as_str().ok_or("missing tool name")?;
     let a=p["arguments"].as_object().ok_or("missing arguments")?;
+    if name=="atto_query" {
+        if a.len()!=1{return Err("expected only query".into());}
+        return web_queries::query(store,a.get("query").and_then(Value::as_str).ok_or("missing query")?).map_err(Into::into);
+    }
     let allowed: &[&str] = match name {
         "list_coverage_maps" => &["after","limit"],
         "coverage_summary" => &["map_id"],

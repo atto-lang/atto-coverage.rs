@@ -18,7 +18,7 @@ fn node_available() -> bool {
 
 #[test]
 fn full_coverage_passes_the_declared_site_gate() {
-    if !node_available() { eprintln!("SKIP: node not installed"); return; }
+    assert!(node_available(),"Node required for coverage runner qualification");
     let d = db("full");
     let r = exec::run_and_record(&d, &map("full.map.json"), &fx("full.wasm"), "sign-all-arms", "node").unwrap();
     assert_eq!(r["passed"], true);
@@ -29,7 +29,7 @@ fn full_coverage_passes_the_declared_site_gate() {
 
 #[test]
 fn partial_coverage_fails_and_names_the_uncovered_sites() {
-    if !node_available() { eprintln!("SKIP: node not installed"); return; }
+    assert!(node_available(),"Node required for coverage runner qualification");
     let d = db("pay");
     let r = exec::run_and_record(&d, &map("pay.map.json"), &fx("pay.wasm"), "pay-main", "node").unwrap();
     assert_eq!(r["stdout"], "127\n");
@@ -50,7 +50,7 @@ fn partial_coverage_fails_and_names_the_uncovered_sites() {
 
 #[test]
 fn evidence_is_bound_to_the_exact_artifact() {
-    if !node_available() { eprintln!("SKIP: node not installed"); return; }
+    assert!(node_available(),"Node required for coverage runner qualification");
     let tampered = std::env::temp_dir().join(format!("atto-cov-tampered-{}.wasm", std::process::id()));
     let mut b = std::fs::read(fx("pay.wasm")).unwrap();
     b.extend_from_slice(&[0, 4, b'x', b'x', b'x', 0]); // valid custom section, different bytes
@@ -61,4 +61,10 @@ fn evidence_is_bound_to_the_exact_artifact() {
     let e = exec::execute(&map("full.map.json"), &fx("pay.wasm"), "t", "node").err().unwrap().to_string();
     assert!(e.contains("artifact mismatch"), "{e}");
     let _ = std::fs::remove_file(&tampered);
+}
+
+#[test]
+fn unsuccessful_runner_never_supplies_eligible_evidence(){
+    let e=exec::execute(&map("pay.map.json"),&fx("pay.wasm"),"t","no-such-atto-node-executable").err().unwrap();
+    assert!(!e.to_string().is_empty());
 }

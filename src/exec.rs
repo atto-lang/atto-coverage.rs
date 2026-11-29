@@ -11,7 +11,8 @@
 //!   saturated counter (u32::MAX) marks the run incomplete.
 
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::io::{Read,Write};
 
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -25,34 +26,36 @@ pub struct ExecOutcome { pub run: Run, pub stdout: String, pub ret: Option<Strin
 fn hex(bytes: &[u8]) -> String { format!("{:x}", Sha256::digest(bytes)) }
 
 pub fn execute(map: &Map, wasm: &Path, test_id: &str, node: &str) -> Result<ExecOutcome> {
-    let bytes = std::fs::read(wasm)?;
+    const MAX_ARTIFACT:u64=128*1024*1024;
+    let mut bytes=Vec::new();
+    std::fs::File::open(wasm)?.take(MAX_ARTIFACT+1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64>MAX_ARTIFACT{return Err("artifact exceeds 128 MiB".into());}
     let got = hex(&bytes);
     if got != map.build.artifact_sha256 {
         return Err(format!("artifact mismatch: map describes {} but {} is {}", map.build.artifact_sha256, wasm.display(), got).into());
     }
     let map_id = map.id()?;
-    let dir = std::env::temp_dir().join(format!("atto-coverage-run-{}-{}", std::process::id(), got));
-    std::fs::create_dir_all(&dir)?;
-    let script = dir.join("run-wasm.mjs");
-    std::fs::write(&script, RUNNER)?;
-    let out = Command::new(node).arg(&script).arg(wasm).output()
-        .map_err(|e| format!("cannot run node '{node}': {e}"))?;
-    let _ = std::fs::remove_dir_all(&dir);
-    let line = String::from_utf8_lossy(&out.stdout);
-    let v: Value = serde_json::from_str(line.trim())
-        .map_err(|e| format!("runner produced no result (exit {:?}): {e}; stderr: {}", out.status.code(), String::from_utf8_lossy(&out.stderr)))?;
-    if let Some(u) = v.get("unsupported").and_then(Value::as_str) {
-        return Err(format!("guest needs host import '{u}' that the coverage runner does not provide; no evidence recorded").into());
-    }
+    // The child consumes the same bytes we hashed, not a reopened filename.
+    // No temporary script or guest path to replace between check and use.
+    let mut child=Command::new(node).args(["--input-type=module","-e",RUNNER])
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let sent=child.stdin.take().ok_or("missing child stdin")?.write_all(&bytes);
+    let out=child.wait_with_output()?;
+    sent?;
+    if !out.status.success(){return Err(format!("runner failed (exit {:?}); no evidence recorded",out.status.code()).into());}
+    let v:Value=serde_json::from_slice(&out.stdout)?;
+    if v.get("unsupported").is_some(){return Err("unsupported runner import or export".into());}
     let counters: Vec<u64> = v["counters"].as_array().ok_or("runner output lacks counters")?
         .iter().map(|c| c.as_u64().ok_or("non-integer counter")).collect::<std::result::Result<_, _>>()?;
     if counters.len() != map.sites.len() {
         return Err(format!("guest exports {} counters but the map declares {} sites (wrong map for this artifact?)", counters.len(), map.sites.len()).into());
     }
-    let saturated = counters.iter().any(|c| *c >= u32::MAX as u64);
+    if counters.iter().any(|c| *c > u32::MAX as u64){return Err("counter outside u32 range".into());}
+    let saturated = counters.iter().any(|c| *c == u32::MAX as u64);
     let hits: Vec<u32> = counters.iter().map(|c| (*c).min(u32::MAX as u64) as u32).collect();
-    let trap = v["trap"].as_str().map(str::to_string);
-    let panic = v["panic"].as_i64().unwrap_or(0);
+    let trap=match v.get("trap"){Some(Value::Null)=>None,Some(Value::String(s))=>Some(s.clone()),_=>return Err("invalid runner trap field".into())};
+    let panic=v["panic"].as_i64().ok_or("invalid runner panic field")?;
+    if !v["stdout"].is_string() || (trap.is_none()&&!v["ret"].is_string()){return Err("incomplete runner outcome".into());}
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
     let run = Run {
         version: crate::VERSION,
@@ -63,6 +66,7 @@ pub fn execute(map: &Map, wasm: &Path, test_id: &str, node: &str) -> Result<Exec
         passed: trap.is_none() && panic == 0,
         lost_events: if saturated { 1 } else { 0 },
         hits,
+        assertions: Vec::new(), // No semantic assertions inferred from counter hits.
     };
     Ok(ExecOutcome { run, stdout: v["stdout"].as_str().unwrap_or("").to_string(), ret: v["ret"].as_str().map(str::to_string), trap })
 }

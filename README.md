@@ -92,5 +92,8 @@ AttoIndex has its own ten mandatory acceptance criteria: incremental correctness
 
 See the implementation branch documentation for detailed contracts and tests; this README is a roadmap and status statement, not a claim that the draft functionality is merged or released.
 
+## Runner and qualification integration
+The explicit Wasm runner consumes the exact hashed guest bytes through stdin, rejects nonzero child exits and malformed/sparse counters, decodes signed i32 globals as u32, and emits no semantic assertions automatically. The optional local AQL preview and server from this branch remain distinct from the read-only MCP query surface; they require their own security and offline tests.
+
 ## Branch-specific usage
 See [foundation usage](docs/foundation-usage.md) for the original command and manifest reference. Commands supplied by later stacked PRs are not available on this foundation branch alone.

@@ -8,7 +8,7 @@ fn map() -> Map {
             kind:k.to_string(),symbol:"f".into(),file:"f.atto".into(),line:i as u32+1,column:1}).collect() }
 }
 fn run(id:&str,map:&str,hits:Vec<u32>)->Run {
-    Run{version:1,run_id:id.into(),map_id:map.into(),test_id:id.into(),complete:true,passed:true,lost_events:0,hits}
+    Run{version:1,run_id:id.into(),map_id:map.into(),test_id:id.into(),complete:true,passed:true,lost_events:0,hits,assertions:vec![]}
 }
 #[test]
 fn aggregate_and_deduplicate() {
