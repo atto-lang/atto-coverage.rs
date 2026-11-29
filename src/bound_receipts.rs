@@ -142,6 +142,14 @@ impl Store {
     /// Evaluate both gates in one database snapshot. A declared policy match
     /// is not producer authentication, execution attestation, or merge authority.
     pub fn qualify_bound_semantic(&self,p:&CombinedPolicy)->Result<Value>{
+        self.with_query_budget(||{
+            let tx=self.conn.unchecked_transaction()?;
+            let report=self.qualify_bound_semantic_in(&tx,p)?;
+            tx.commit()?;
+            Ok(report)
+        })
+    }
+    pub(crate) fn qualify_bound_semantic_in(&self,tx:&rusqlite::Transaction<'_>,p:&CombinedPolicy)->Result<Value>{
         if p.version!=VERSION || p.bound.map_id!=p.semantic.map_id{
             return deny("combined policy version or map mismatch");
         }
@@ -151,10 +159,8 @@ impl Store {
             ||semantic_ids.len()!=p.semantic.expected_tests.len(){
             return deny("combined policy expected test mismatch");
         }
-        self.with_query_budget(||{
-            let tx=self.conn.unchecked_transaction()?;
-            let bound=self.review_bound_receipts_in(&tx,&p.bound)?;
-            let semantic=self.qualify_in(&tx,&p.semantic)?;
+            let bound=self.review_bound_receipts_in(tx,&p.bound)?;
+            let semantic=self.qualify_in(tx,&p.semantic)?;
             let passed=bound["declared_inventory_match"]==true
                 && semantic["policy_gate"]==true && semantic["semantic_gate"]==true;
             let report=json!({
@@ -166,9 +172,7 @@ impl Store {
                 "g8_certified":false,"merge_eligible":false,
                 "scope":"one SQLite snapshot; declared receipts, sites and assertions only; no execution authenticity or obligation completeness"
             });
-            tx.commit()?;
             Ok(report)
-        })
     }
 }
 
