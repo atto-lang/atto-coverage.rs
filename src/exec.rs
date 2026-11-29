@@ -203,14 +203,17 @@ pub fn compile_and_record(db: &Path, source: &Path, unit: &str, test_id: &str,
     impl Drop for Cleanup { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
     let _cleanup = Cleanup(dir.clone());
     let dir = fs::canonicalize(dir)?;
-    let snapshot = dir.join("input.atto");
+    let workspace = dir.join("workspace");
+    fs::create_dir(&workspace)?;
+    let snapshot = workspace.join(unit);
+    fs::create_dir_all(snapshot.parent().ok_or("invalid snapshot parent")?)?;
     let map_path = dir.join("map.json");
     let wasm = dir.join("guest.wasm");
     fs::write(&snapshot, &source_bytes)?;
     let mut cmd = Command::new(&compiler);
-    cmd.current_dir(&dir)
+    cmd.current_dir(&workspace)
         .arg("--coverage=full").arg("--coverage-map").arg(&map_path)
-        .arg("--index-unit").arg(unit).arg("-o").arg(&wasm).arg(&snapshot);
+        .arg("--index-unit").arg(unit).arg(&snapshot).arg("-o").arg(&wasm);
     bounded_child(cmd, Vec::new(), Duration::from_secs(60))?;
     let map: Map = serde_json::from_slice(&read_limit(&map_path, MAX_MAP)?)?;
     map.validate()?;
