@@ -401,3 +401,52 @@ mod projection_integrity_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod replay_integrity_tests {
+    use super::*;
+    fn fixture() -> (Store, Run) {
+        let mut store=Store::open(Path::new(":memory:")).unwrap();
+        let map=Map{version:VERSION,build:Build{source_tree:"tree".into(),artifact_sha256:"a".repeat(64),
+            compiler_sha256:"b".repeat(64),config_sha256:"c".repeat(64),static_manifest_sha256:None,
+            backend:"atto-source.rs".into(),target:"wasm32".into()},
+            sites:(0..3).map(|i|Site{semantic_id:format!("s{i}"),kind:"region".into(),symbol:"f".into(),
+                file:"f.atto".into(),line:i+1,column:1}).collect()};
+        let id=store.import_map(&map).unwrap();
+        let run=Run{version:VERSION,run_id:"r".into(),map_id:id,test_id:"t".into(),
+            complete:true,passed:true,lost_events:0,hits:vec![1,0,3],
+            assertions:vec![Assertion{ordinal:2,contract_id:"z".into(),passed:true},
+                Assertion{ordinal:0,contract_id:"a".into(),passed:true}]};
+        store.import_run(&run).unwrap();
+        (store,run)
+    }
+    #[test]
+    fn unchanged_replay_accepts_unordered_assertions() {
+        let (mut store,run)=fixture();
+        store.import_run(&run).unwrap();
+        assert_eq!(store.conn.query_row("SELECT COUNT(*) FROM cov_runs",[],|r|r.get::<_,i64>(0)).unwrap(),1);
+    }
+    #[test]
+    fn unchanged_fingerprint_does_not_hide_changed_rows() {
+        for sql in [
+            "UPDATE cov_runs SET test_id='wrong'",
+            "UPDATE cov_runs SET complete=0",
+            "UPDATE cov_runs SET passed=0",
+            "UPDATE cov_runs SET lost_events='1'",
+            "UPDATE cov_hits SET count=9 WHERE ordinal=0",
+            "DELETE FROM cov_assertions WHERE ordinal=2",
+            "UPDATE cov_assertions SET contract_id='changed' WHERE ordinal=0",
+            "UPDATE cov_assertions SET passed=0 WHERE ordinal=0",
+            "DELETE FROM cov_hits WHERE ordinal=0; ",
+            "INSERT INTO cov_hits SELECT run_id,map_id,1,1 FROM cov_runs",
+        ] {
+            let (mut store,run)=fixture();
+            // Remove dependent assertion first when deleting the hit.
+            if sql.starts_with("DELETE FROM cov_hits") {
+                store.conn.execute_batch("DELETE FROM cov_assertions WHERE ordinal=0;").unwrap();
+            }
+            store.conn.execute_batch(sql).unwrap();
+            assert!(store.import_run(&run).is_err(),"{sql}");
+        }
+    }
+}
