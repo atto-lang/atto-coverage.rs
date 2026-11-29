@@ -94,3 +94,7 @@ jobs:
         run: |
           z3 -smt2 formal/coverage_publication.smt2 > /tmp/coverage-publication-results
           printf '%s\n' unsat unsat unsat unsat unsat unsat unsat sat sat sat | diff - /tmp/coverage-publication-results
+      - name: Prove full-width nonwrapping actor incarnation issuance
+        run: |
+          z3 -smt2 formal/actor_incarnation.smt2 > /tmp/actor-incarnation-results
+          printf '%s\n' unsat unsat unsat unsat unsat sat sat sat | diff - /tmp/actor-incarnation-results
