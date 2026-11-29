@@ -27,7 +27,7 @@ Separate databases have separate snapshots; a join is not an atomic cross-databa
 
 Main currently contains project documentation. The following commands describe the proposed implementation on the open PR stack, not a released installation:
 
-- [#1 foundation](https://github.com/atto-lang/atto-coverage.rs/pull/1): host SQLite store, allocation-free no_std counter primitive, exact-map receipts, basic gate and read-only stdio MCP.
+- [#1 foundation](https://github.com/atto-lang/atto-coverage.rs/pull/1): host SQLite store, allocation-free no_std counter primitive, exact-map receipts, basic gate, read-only stdio MCP and a draft Node-hosted Wasm runner.
 - [#2 qualification](https://github.com/atto-lang/atto-coverage.rs/pull/2): independently specified test inventory and declared coverage/semantic assertion checks.
 - [#3 compiler contract](https://github.com/atto-lang/atto-coverage.rs/pull/3): pre-optimization inventory, deterministic probe planner, lowered-map verifier and bounded executable reference experiments.
 
@@ -38,6 +38,7 @@ atto coverage plan-probes inventory.json
 atto coverage verify-map inventory.json lowered-map.json
 atto coverage import-map .atto/index/runtime.sqlite lowered-map.json
 atto coverage import-run .atto/index/runtime.sqlite run.json
+atto coverage run .atto/index/runtime.sqlite lowered-map.json guest.wasm --test-id TEST_ID
 atto coverage list-maps .atto/index/runtime.sqlite
 atto coverage summary .atto/index/runtime.sqlite MAP_ID
 atto coverage gate .atto/index/runtime.sqlite MAP_ID
@@ -46,7 +47,7 @@ atto coverage qualify-semantic .atto/index/runtime.sqlite policy.json
 atto coverage mcp .atto/index/runtime.sqlite
 ```
 
-Bare `atto coverage` must fail explicitly until automatic compiler/test integration exists. Map import returns the SHA-256 ID of the typed v1 map, retaining site order. Run receipts include immutable run ID, test ID, exact map ID, completion/pass status, loss count, dense counters and optional assertion records. Conflicting reuse, incorrect counter counts, invalid identities and claims of complete saturated/lossy evidence must fail. Only complete passing loss-free runs qualify. Use a fresh database for each qualification session.
+The explicit `run` lane in #1 executes a supported prebuilt Wasm guest using the embedded Node runner; it checks the artifact digest and counter count, rejects unsupported imports, and records traps/panic and saturated counters as nonqualifying evidence. The corresponding draft compiler producer is [atto-source.rs #897](https://github.com/atto-lang/atto-source.rs/pull/897); full typed-IR semantic instrumentation, exact-head execution receipts and cross-backend qualification remain open. Bare `atto coverage` must fail explicitly until automatic compiler/test integration exists. Map import returns the SHA-256 ID of the typed v1 map, retaining site order. Run receipts include immutable run ID, test ID, exact map ID, completion/pass status, loss count, dense counters and optional assertion records. Conflicting reuse, incorrect counter counts, invalid identities and claims of complete saturated/lossy evidence must fail. Only complete passing loss-free runs qualify. Use a fresh database for each qualification session.
 
 An independent policy names the exact map, every expected test and required obligation kinds. Semantic policies additionally bind each required assertion to semantic ID, test ID and contract ID. Missing tests, duplicate receipts, missing obligations, failed/incomplete tests or wrong-site/wrong-test assertions must fail. A successful declared-site or semantic policy gate is not G8 certification: completeness and truth of producer claims require independent evidence.
 
