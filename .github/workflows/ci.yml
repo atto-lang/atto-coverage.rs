@@ -11,6 +11,7 @@ jobs:
         run: |
           python3 formal/qualification_model.py
           python3 formal/projection_model.py
+          python3 formal/relational_evidence_model.py
           python3 formal/host_watchdog_model.py
           python3 formal/assertions_model.py
           node formal/wasm_probe_model.js
