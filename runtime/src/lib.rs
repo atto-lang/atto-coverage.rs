@@ -265,6 +265,102 @@ mod quiescent_tests {
         assert_eq!(bank.try_snapshot(&mut out), Snapshot::Complete);
     }
 
+    // Enumerate all legal sequential linearizations for two single-use leases,
+    // each with zero, one, or two hits, with seal at any point. Replaying each
+    // prefix against the actual API is a refinement regression, not a weak
+    // memory model or scheduler fairness proof.
+    #[test]
+    fn exhaustive_two_writer_linearizations() {
+        #[derive(Clone, Copy)]
+        enum Action { Admit(usize), Hit(usize), Retire(usize), Seal }
+
+        fn replay(trace: &[Action], initial: u32) {
+            let bank = QuiescentBank::<1>::new();
+            bank.bank.counters[0].0.store(initial, Ordering::Relaxed);
+            let mut writers: [Option<Writer<'_, 1>>; 2] = [None, None];
+            let mut live = 0u32;
+            let mut closed = false;
+            let mut hits = 0u64;
+            for action in trace {
+                match *action {
+                    Action::Admit(i) => {
+                        assert!(writers[i].is_none());
+                        writers[i] = Some(bank.admit().expect("legal admission"));
+                        live += 1;
+                    }
+                    Action::Hit(i) => {
+                        writers[i].as_ref().expect("live lease").hit::<0>();
+                        hits += 1;
+                    }
+                    Action::Retire(i) => {
+                        drop(writers[i].take().expect("live lease"));
+                        live -= 1;
+                    }
+                    Action::Seal => {
+                        bank.seal();
+                        bank.seal();
+                        closed = true;
+                    }
+                }
+            }
+            let expected_word = live | if closed { SEALED } else { 0 };
+            assert_eq!(bank.state.load(Ordering::Relaxed), expected_word);
+            let expected = (u64::from(initial) + hits).min(u64::from(u32::MAX)) as u32;
+            for _ in 0..2 {
+                let mut out = [71];
+                let status = bank.try_snapshot(&mut out);
+                if !closed || live != 0 {
+                    assert_eq!(status, Snapshot::Pending);
+                    assert_eq!(out, [71]);
+                } else {
+                    assert_eq!(out, [expected]);
+                    assert_eq!(status, if expected == u32::MAX {
+                        Snapshot::Saturated
+                    } else { Snapshot::Complete });
+                }
+            }
+            if closed { assert!(bank.admit().is_none()); }
+        }
+
+        fn walk(phase: [u8; 2], closed: bool, trace: &mut self::std::vec::Vec<Action>,
+                prefixes: &mut usize) {
+            *prefixes += 1;
+            for initial in [0, u32::MAX - 2, u32::MAX] {
+                replay(trace, initial);
+            }
+            for i in 0..2 {
+                let mut next = phase;
+                if phase[i] == 0 && !closed {
+                    next[i] = 1;
+                    trace.push(Action::Admit(i));
+                    walk(next, closed, trace, prefixes);
+                    trace.pop();
+                }
+                if matches!(phase[i], 1 | 2) {
+                    next[i] = phase[i] + 1;
+                    trace.push(Action::Hit(i));
+                    walk(next, closed, trace, prefixes);
+                    trace.pop();
+                }
+                if matches!(phase[i], 1..=3) {
+                    next[i] = 4;
+                    trace.push(Action::Retire(i));
+                    walk(next, closed, trace, prefixes);
+                    trace.pop();
+                }
+            }
+            if !closed {
+                trace.push(Action::Seal);
+                walk(phase, true, trace, prefixes);
+                trace.pop();
+            }
+        }
+
+        let mut prefixes = 0;
+        walk([0, 0], false, &mut self::std::vec::Vec::new(), &mut prefixes);
+        assert_eq!(prefixes, 2788);
+    }
+
     #[test]
     fn concurrent_writers_publish_before_join() {
         use self::std::sync::Barrier;
