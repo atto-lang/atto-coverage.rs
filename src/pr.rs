@@ -44,6 +44,15 @@ fn read_sites(db: &Connection, id: &str, m: &Map) -> Result<(bool, BTreeMap<Stri
     }
     Ok((eligible,out))
 }
+// Compare actual eligible test ID sets, not a declared inventory or test code.
+// Equal sets still do not establish equivalent test inputs or execution.
+fn eligible_tests(db: &Connection, id: &str) -> Result<BTreeSet<String>> {
+    let mut stmt = db.prepare("SELECT DISTINCT test_id FROM cov_runs WHERE map_id=?1 AND complete=1 AND passed=1 AND lost_events='0' ORDER BY test_id COLLATE BINARY LIMIT 100001")?;
+    let rows = stmt.query_map([id], |r| r.get::<_,String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if rows.len() > MAX_SITES { return Err("eligible test ID budget exceeded".into()); }
+    Ok(rows.into_iter().collect())
+}
 fn observation(s: Option<&SiteEvidence>, eligible: bool) -> &'static str {
     match s {
         None => "absent_from_declared_map",
@@ -82,12 +91,21 @@ pub fn analyze(db: &Connection, a: &[String]) -> Result<Value> {
     }
     let (be,bs)=read_sites(&tx,&a[0],&b)?;
     let (he,hs)=read_sites(&tx,&a[1],&h)?;
-    let changes=delta(&bs,&hs,be,he);
+    let bt=eligible_tests(&tx,&a[0])?;
+    let ht=eligible_tests(&tx,&a[1])?;
+    let comparable_ids=!bt.is_empty() && bt==ht;
+    let base_only_test_ids:Vec<_>=bt.difference(&ht).cloned().collect();
+    let head_only_test_ids:Vec<_>=ht.difference(&bt).cloned().collect();
+    let mut changes=delta(&bs,&hs,be,he);
+    for change in &mut changes {
+        change["same_test_id_set_hit_loss"]=json!(comparable_ids && change["observed_hit_loss"]==true);
+    }
     tx.commit()?;
     Ok(json!({"schema":"atto-pr-coverage-delta-v1","base_map":a[0],"head_map":a[1],
         "base_tree":a[2],"head_tree":a[3],"base_manifest":a[4],"head_manifest":a[5],
         "backend":b.build.backend,"target":b.build.target,
         "base_has_eligible_run":be,"head_has_eligible_run":he,"changes":changes,
+        "same_nonempty_eligible_test_id_set":comparable_ids,"base_only_test_ids":base_only_test_ids,"head_only_test_ids":head_only_test_ids,
         "merge_eligible":false,"scope":"declared map identities and observed hits only; no test-inventory equivalence, producer attestation, fresh GitHub refs or semantic proof"}))
 }
 /// Operator-selected local database. No arbitrary query or remote execution.
@@ -134,7 +152,16 @@ mod tests {
         assert_eq!(report["changes"][0]["after"],"no_eligible_evidence");
         assert_eq!(report["changes"][0]["observed_hit_loss"],false);
         store.import_run(&receipt("head",&head,vec![0])).unwrap();
-        assert_eq!(analyze(&store.conn,&args).unwrap()["changes"][0]["observed_hit_loss"],true);
+        let same=analyze(&store.conn,&args).unwrap();
+        assert_eq!(same["changes"][0]["observed_hit_loss"],true);
+        assert_eq!(same["changes"][0]["same_test_id_set_hit_loss"],true);
+        let mut extra=receipt("extra",&head,vec![0]); extra.test_id="different".into();
+        store.import_run(&extra).unwrap();
+        let different=analyze(&store.conn,&args).unwrap();
+        assert_eq!(different["same_nonempty_eligible_test_id_set"],false);
+        assert_eq!(different["head_only_test_ids"],json!(["different"]));
+        assert_eq!(different["changes"][0]["observed_hit_loss"],true);
+        assert_eq!(different["changes"][0]["same_test_id_set_hit_loss"],false);
         let mut stale=args;stale[3]="9".repeat(40);
         assert!(analyze(&store.conn,&stale).is_err());
     }
