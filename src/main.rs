@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-use atto_coverage::{Map, Run, Store, Result};
+use atto_coverage::{Map, Run, Store, Result, aql};
 use atto_coverage::qualification::QualificationPolicy;
 use atto_coverage::inventory::Inventory;
 use std::{fs::File, io::{self, BufRead, Read, Write}, path::Path};
@@ -21,7 +21,7 @@ fn run() -> Result<()> {
         return Err("atto coverage: automatic instrumented build/test workflow is not implemented yet; use atto coverage --help for evidence commands".into());
     }
     if a.len()==1 && matches!(a[0].as_str(),"--help"|"-h"|"help") {
-        println!("atto coverage\n  import-map DB MAP_JSON\n  import-run DB RUN_JSON\n  list-maps DB\n  summary DB MAP_ID\n  gate DB MAP_ID\n  qualify DB POLICY_JSON\n  qualify-semantic DB POLICY_JSON\n  plan-probes INVENTORY_JSON\n  verify-map INVENTORY_JSON MAP_JSON\n  mcp DB\nAutomatic build/test workflow pending compiler integration.");
+        println!("atto coverage\n  import-map DB MAP_JSON\n  import-run DB RUN_JSON\n  list-maps DB\n  summary DB MAP_ID\n  gate DB MAP_ID\n  qualify DB POLICY_JSON\n  qualify-semantic DB POLICY_JSON\n  plan-probes INVENTORY_JSON\n  verify-map INVENTORY_JSON MAP_JSON\n  aql DB QUERY\n  mcp DB\nAutomatic build/test workflow pending compiler integration.");
         return Ok(());
     }
     let cmd=arg(&a,0)?;
@@ -59,6 +59,7 @@ fn run() -> Result<()> {
             let gate=if cmd=="qualify-semantic" {"semantic_gate"} else {"policy_gate"};
             if v[gate] != true { return Err("coverage qualification policy failed".into()); }
         }
+        ("aql",3) => { let q=aql::parse(aql::Service::Coverage,arg(&a,2)?)?; println!("{}",call(&Store::read_only(db)?,&json!({"name":q.name,"arguments":q.args}))?); },
         ("mcp",2) => serve(&Store::read_only(db)?)?,
         _ => return Err("usage: atto coverage {import-map|import-run|summary|gate|qualify|qualify-semantic} DB INPUT_OR_MAP_ID; atto coverage {mcp|list-maps} DB".into()),
     }
@@ -67,6 +68,7 @@ fn run() -> Result<()> {
 fn tools() -> Value {
     let map=json!({"type":"string","pattern":"^[a-f0-9]{64}$"});
     json!([
+        {"name":"execute_aql","description":"Execute bounded typed AQL v0; no SQL","inputSchema":{"type":"object","properties":{"query":{"type":"string","maxLength":8192}},"required":["query"],"additionalProperties":false}},
         {"name":"list_coverage_maps","description":"Discover exact coverage maps, paginated by map ID","inputSchema":{"type":"object","properties":{"after":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":1000}},"additionalProperties":false}},
         {"name":"coverage_summary","description":"Coverage of declared sites for one exact map; not a proof","inputSchema":{"type":"object","properties":{"map_id":map},"required":["map_id"],"additionalProperties":false}},
         {"name":"find_uncovered_sites","description":"Uncovered declared sites, paginated by ordinal","inputSchema":{"type":"object","properties":{"map_id":map,"after":{"type":"integer","minimum":-1},"limit":{"type":"integer","minimum":1,"maximum":1000}},"required":["map_id"],"additionalProperties":false}},
@@ -75,6 +77,10 @@ fn tools() -> Value {
 }
 fn call(store: &Store, p: &Value) -> Result<Value> {
     let name=p["name"].as_str().ok_or("missing tool name")?;
+    if name=="execute_aql" {
+        let q=aql::parse(aql::Service::Coverage,aql::query_text(&p["arguments"])?)?;
+        return call(store,&json!({"name":q.name,"arguments":q.args}));
+    }
     let a=p["arguments"].as_object().ok_or("missing arguments")?;
     let allowed: &[&str] = match name {
         "list_coverage_maps" => &["after","limit"],
