@@ -10,6 +10,8 @@ jobs:
       - name: Bounded evidence models
         run: |
           python3 formal/qualification_model.py
+          node proofs/combined-qualification-model.mjs
+          node proofs/trusted-input-receipt-model.mjs
           python3 proofs/portable_ids.py
           python3 -O proofs/portable_ids.py
           python3 proofs/bound-receipt-model.py
