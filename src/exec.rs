@@ -192,7 +192,13 @@ pub fn compile_and_record(db: &Path, source: &Path, unit: &str, test_id: &str,
     // use a trusted local temp directory and an isolated execution environment.
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     let dir = std::env::temp_dir().join(format!("atto-coverage-build-{}-{nonce}", std::process::id()));
-    fs::create_dir(&dir)?;
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(&dir)?;
     struct Cleanup(std::path::PathBuf);
     impl Drop for Cleanup { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
     let _cleanup = Cleanup(dir.clone());
@@ -208,7 +214,10 @@ pub fn compile_and_record(db: &Path, source: &Path, unit: &str, test_id: &str,
     bounded_child(cmd, Vec::new(), Duration::from_secs(60))?;
     let map: Map = serde_json::from_slice(&read_limit(&map_path, MAX_MAP)?)?;
     map.validate()?;
-    if map.build.source_tree != source_identity
+    let config = b"atto-coverage-config-v1;mode=full;backend=atto-source.rs;target=wasm32-browser-guest;site-keys=checked-ordinal-v1";
+    if map.build.config_sha256 != hex(config)
+        || map.build.source_tree != source_identity
+        || read_limit(&snapshot, MAX_SOURCE)? != source_bytes
         || map.build.compiler_sha256 != compiler_digest
         || map.build.backend != "atto-source.rs"
         || map.build.target != "wasm32-browser-guest"
