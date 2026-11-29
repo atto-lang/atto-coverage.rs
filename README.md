@@ -97,3 +97,6 @@ The explicit Wasm runner consumes the exact hashed guest bytes through stdin, re
 
 ## Branch-specific usage
 See [foundation usage](docs/foundation-usage.md) for the original command and manifest reference. Commands supplied by later stacked PRs are not available on this foundation branch alone.
+
+## Compiler contract stack
+See [compiler instrumentation](docs/compiler-instrumentation.md) for deterministic inventory planning, independently emitted lowered maps, reference native/Wasm execution and proof models. This branch preserves the optional exact static manifest digest through the inventory/map contract, and includes the qualification branch's runner, AQL preview and local server. No compiler release certification.

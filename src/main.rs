@@ -4,6 +4,7 @@ mod local_web;
 mod web_queries;
 use atto_coverage::{Map, Run, Store, Result};
 use atto_coverage::qualification::QualificationPolicy;
+use atto_coverage::inventory::Inventory;
 use std::{fs::File, io::{self, BufRead, Read, Write}, path::Path};
 use serde_json::{json, Value};
 
@@ -23,10 +24,26 @@ fn run() -> Result<()> {
         return Err("atto coverage: automatic instrumented build/test workflow is not implemented yet; use atto coverage --help for evidence commands".into());
     }
     if a.len()==1 && matches!(a[0].as_str(),"--help"|"-h"|"help") {
-        println!("atto coverage\n  import-map DB MAP_JSON\n  import-run DB RUN_JSON\n  list-maps DB\n  summary DB MAP_ID\n  gate DB MAP_ID\n  qualify DB POLICY_JSON\n  qualify-semantic DB POLICY_JSON\n  mcp DB\n  run DB MAP_JSON GUEST.wasm [--test-id ID] [--node PATH]\n  serve [--db PATH] [--port PORT]\n  query DB AQL\nAutomatic build/test workflow pending compiler integration.");
+        println!("atto coverage\n  import-map DB MAP_JSON\n  import-run DB RUN_JSON\n  list-maps DB\n  summary DB MAP_ID\n  gate DB MAP_ID\n  qualify DB POLICY_JSON\n  qualify-semantic DB POLICY_JSON\n  plan-probes INVENTORY_JSON\n  verify-map INVENTORY_JSON MAP_JSON\n  mcp DB\n  run DB MAP_JSON GUEST.wasm [--test-id ID] [--node PATH]\n  serve [--db PATH] [--port PORT]\n  query DB AQL\nAutomatic build/test workflow pending compiler integration.");
         return Ok(());
     }
     let cmd=arg(&a,0)?;
+    // Compiler-facing commands do not require a database.
+    match (cmd,a.len()) {
+        ("plan-probes",2) => {
+            println!("{}", serde_json::to_string(&load::<Inventory>(arg(&a,1)?)?.plan()?)?);
+            return Ok(());
+        }
+        ("verify-map",3) => {
+            let inventory=load::<Inventory>(arg(&a,1)?)?;
+            let map=load::<Map>(arg(&a,2)?)?;
+            let id=inventory.verify_lowered_map(&map)?;
+            println!("{}", json!({"map_id":id,"inventory_matches":true,"g8_certified":false}));
+            return Ok(());
+        }
+        ("plan-probes" | "verify-map",_) => return Err("usage: plan-probes INVENTORY_JSON or verify-map INVENTORY_JSON MAP_JSON".into()),
+        _ => {}
+    }
     if cmd=="serve" {
         let (mut db,mut port)=(".atto/index/runtime.sqlite".to_owned(),7401u16);
         let mut flags=a[1..].iter();let mut seen=std::collections::HashSet::new();
