@@ -33,7 +33,7 @@ fn stdio_protocol_and_query_boundary() {
     let rows:Vec<Value>=stdout.lines().map(|s|serde_json::from_str(s).unwrap()).collect();
     assert_eq!(rows.len(),6);
     assert_eq!(rows[0]["result"]["protocolVersion"],"2025-03-26");
-    assert_eq!(rows[1]["result"]["tools"].as_array().unwrap().len(),4);
+    assert_eq!(rows[1]["result"]["tools"].as_array().unwrap().len(),5);
     let uncovered:Value=serde_json::from_str(rows[2]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(uncovered[0]["semantic_id"],"error-1");
     assert_eq!(rows[3]["result"]["isError"],true);
