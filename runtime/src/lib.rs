@@ -400,3 +400,5 @@ mod quiescent_tests {
         }
     }
 }
+
+pub mod actor_aggregate;
