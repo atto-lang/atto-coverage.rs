@@ -86,3 +86,7 @@ jobs:
         run: python3 formal/probe_mutations.py
       - name: Prove bounded reference invariants with Z3
         run: python3 formal/check_smt.py
+      - name: Verify counter representation and independent profile admission
+        run: |
+          z3 -smt2 formal/combined_counter_profile.smt2 > /tmp/combined-counter-profile
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat sat | diff - /tmp/combined-counter-profile
