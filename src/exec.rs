@@ -108,6 +108,18 @@ fn bounded_child(mut cmd: Command, bytes: Vec<u8>, timeout: std::time::Duration)
 }
 
 pub fn execute(map: &Map, wasm: &Path, test_id: &str, node: &str) -> Result<ExecOutcome> {
+    execute_inner(map,wasm,test_id,node,None)
+}
+pub(crate) fn execute_scalar(map:&Map,wasm:&Path,test_id:&str,node:&str,inputs:&[String])->Result<ExecOutcome>{
+    if inputs.len()>16||inputs.iter().any(|v|!canonical_i64(v)){
+        return crate::deny("invalid canonical i64 scalar inputs");
+    }
+    execute_inner(map,wasm,test_id,node,Some(inputs))
+}
+pub(crate) fn canonical_i64(v:&str)->bool {
+    v.len()<=20 && v.parse::<i64>().is_ok_and(|n|n.to_string()==v)
+}
+fn execute_inner(map:&Map,wasm:&Path,test_id:&str,node:&str,inputs:Option<&[String]>)->Result<ExecOutcome>{
     // Reserve space for the separator and the full u128 timestamp.
     // Reject invalid test identities before starting any guest process.
     if !crate::valid_id(test_id) || test_id.len() > 472 {
@@ -127,7 +139,11 @@ pub fn execute(map: &Map, wasm: &Path, test_id: &str, node: &str) -> Result<Exec
     // The child consumes the same bytes we hashed, not a reopened filename.
     // No temporary script or guest path to replace between check and use.
     let mut cmd=Command::new(node);
-    cmd.args(["--input-type=module","-e",RUNNER]).env_remove("NODE_OPTIONS");
+    cmd.args(["--input-type=module","-e",RUNNER]).env_remove("NODE_OPTIONS")
+        .env_remove("ATTO_COVERAGE_SCALAR_INPUTS_JSON");
+    if let Some(inputs)=inputs{
+        cmd.env("ATTO_COVERAGE_SCALAR_INPUTS_JSON",serde_json::to_string(inputs)?);
+    }
     let output=bounded_child(cmd,bytes,std::time::Duration::from_secs(15))?;
     let v:Value=serde_json::from_slice(&output)?;
     if v.get("unsupported").is_some(){return Err("unsupported runner import or export".into());}

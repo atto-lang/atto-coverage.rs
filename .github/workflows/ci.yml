@@ -10,6 +10,14 @@ jobs:
       - name: Bounded evidence models
         run: |
           python3 formal/qualification_model.py
+          node proofs/combined-qualification-model.mjs
+          node proofs/trusted-input-receipt-model.mjs
+          python3 proofs/portable_ids.py
+          python3 -O proofs/portable_ids.py
+          python3 proofs/bound-receipt-model.py
+          python3 -O proofs/bound-receipt-model.py
+          python3 proofs/bound_test_set.py
+          python3 -O proofs/bound_test_set.py
           python3 formal/host_watchdog_model.py
           python3 formal/assertions_model.py
           node formal/wasm_probe_model.js
@@ -42,6 +50,14 @@ jobs:
           python3 formal/function_inventory_runner.py
           python3 -B -O formal/function_inventory_runner.py
           node formal/function_inventory_metadata.mjs
+          python3 -B formal/combined_wasm_profiles.py
+          python3 -B -O formal/combined_wasm_profiles.py
+      - name: Execute scalar ABI and ordered input fixtures (synthetic Wasm)
+        run: |
+          node proofs/scalar-abi-model.mjs
+          node proofs/scalar-abi-index-model.mjs
+          python3 -B proofs/scalar-abi-runner.py
+          python3 -B proofs/scalar-input-runner.py
       - name: Rust versions
         run: rustc --version && cargo --version
       - name: Debug tests
