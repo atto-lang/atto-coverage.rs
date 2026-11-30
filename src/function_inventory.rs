@@ -89,3 +89,22 @@ pub fn inspect(path:&Path)->Result<Value>{
   let mut duplicate=b.clone();duplicate.extend_from_slice(&b[8..]);assert!(parse(&duplicate).is_err());
  }
 }
+
+#[cfg(test)]mod map_tests{
+ use super::*;
+ #[test]fn map_scope_and_order(){
+  let symbols=vec!["a".to_owned(),"b".to_owned()];
+  let map:Map=serde_json::from_value(json!({"version":1,"build":{
+    "source_tree":"test","artifact_sha256":"a".repeat(64),"compiler_sha256":"b".repeat(64),
+    "config_sha256":"c".repeat(64),"backend":"rs","target":"wasm"},
+    "sites":[{"semantic_id":"wasm-function/0","kind":"function","symbol":"a","file":"test.atto","line":1,"column":1},
+    {"semantic_id":"wasm-function/1","kind":"function","symbol":"b","file":"test.atto","line":2,"column":1}]})).unwrap();
+  assert!(validate_map(&map,&symbols).is_ok());
+  let mut wrong=map.clone();wrong.sites.swap(0,1);assert!(validate_map(&wrong,&symbols).is_err());
+  let mut wrong=map.clone();wrong.sites[0].kind="branch".into();assert!(validate_map(&wrong,&symbols).is_err());
+  let mut wrong=map.clone();wrong.sites[0].symbol="b".into();assert!(validate_map(&wrong,&symbols).is_err());
+  let mut wrong=map.clone();wrong.sites[0].semantic_id="arbitrary".into();assert!(validate_map(&wrong,&symbols).is_err());
+  let mut wrong=map.clone();wrong.build.static_manifest_sha256=Some("d".repeat(64));assert!(validate_map(&wrong,&symbols).is_err());
+  let mut wrong=map;wrong.sites.pop();assert!(validate_map(&wrong,&symbols).is_err());
+ }
+}
