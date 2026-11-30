@@ -80,3 +80,5 @@ jobs:
         run: |
           z3 -smt2 proofs/combined_inventory.smt2 > /tmp/combined-inventory
           printf '%s\n' unsat unsat unsat sat sat sat | diff - /tmp/combined-inventory
+          z3 -smt2 proofs/normalized_site_inventory.smt2 > /tmp/normalized-site-inventory
+          printf '%s\n' unsat unsat unsat unsat sat sat sat sat | diff - /tmp/normalized-site-inventory
