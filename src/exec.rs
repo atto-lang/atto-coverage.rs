@@ -122,6 +122,8 @@ pub fn execute(map: &Map, wasm: &Path, test_id: &str, node: &str) -> Result<Exec
         return Err(format!("artifact mismatch: map describes {} but {} is {}", map.build.artifact_sha256, wasm.display(), got).into());
     }
     let map_id = map.id()?;
+    let inventory = crate::function_inventory::parse(&bytes)?;
+    if let Some(symbols) = &inventory { crate::function_inventory::validate_map(map,symbols)?; }
     // The child consumes the same bytes we hashed, not a reopened filename.
     // No temporary script or guest path to replace between check and use.
     let mut cmd=Command::new(node);
@@ -129,6 +131,9 @@ pub fn execute(map: &Map, wasm: &Path, test_id: &str, node: &str) -> Result<Exec
     let output=bounded_child(cmd,bytes,std::time::Duration::from_secs(15))?;
     let v:Value=serde_json::from_slice(&output)?;
     if v.get("unsupported").is_some(){return Err("unsupported runner import or export".into());}
+    let profile = v["profile"].as_str().ok_or("missing counter ABI profile")?;
+    let expected = if inventory.is_some() { "functions-v1" } else { "legacy-i64" };
+    if profile != expected { return Err("runner counter ABI mismatch".into()); }
     let counters: Vec<u64> = v["counters"].as_array().ok_or("runner output lacks counters")?
         .iter().map(|c| c.as_u64().ok_or("non-integer counter")).collect::<std::result::Result<_, _>>()?;
     if counters.len() != map.sites.len() {

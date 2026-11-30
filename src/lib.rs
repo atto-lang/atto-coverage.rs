@@ -3,6 +3,7 @@
 pub mod qualification;
 pub mod inventory;
 pub mod exec;
+pub mod function_inventory;
 pub mod pr;
 pub mod localize;
 

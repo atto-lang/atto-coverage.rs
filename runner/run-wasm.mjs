@@ -47,14 +47,49 @@ function guest(bytes, maxOutput, maxCounters) {
   const inst = new WebAssembly.Instance(mod, { atto });
   mem = inst.exports.memory;
   if (typeof inst.exports.main !== 'function') throw Error('missing main');
+  const metadata = WebAssembly.Module.customSections(mod, 'atto.coverage.functions.v1');
+  if (metadata.length > 1) throw Error('duplicate function inventory');
+  const functionMode = metadata.length === 1;
+  const names = Object.keys(inst.exports).filter(n => n.startsWith('__atto_cov_'));
+  if (names.length > maxCounters || (functionMode && (names.length === 0 || names.length > 4096)))
+    throw Error('counter budget exceeded');
+  // Importing an exported Wasm function into this exact () -> i32 signature
+  // validates its Wasm type; JS Number alone cannot distinguish floats.
+  const signature = functionMode ? new WebAssembly.Module(Uint8Array.from([
+    0,97,115,109,1,0,0,0, 1,5,1,96,0,1,127, 2,7,1,1,109,1,102,0,0
+  ])) : null;
+  const getters = [];
+  if (functionMode) {
+    const bytes = new Uint8Array(metadata[0]);
+    let n = 0, shift = 0, done = false;
+    for (let i=0;i<5 && i<bytes.length;i++) {
+      const b=bytes[i];
+      if (i===4 && b>15) throw Error('inventory count overflow');
+      n += (b&127)*2**shift;
+      if (!(b&128)) { if(i>0&&b===0)throw Error('noncanonical inventory count');done=true;break; }
+      shift+=7;
+    }
+    if(!done||n!==names.length)throw Error('function counter count mismatch');
+    for (let i=0;i<names.length;i++) {
+      const getter=inst.exports['__atto_cov_fn_'+i];
+      if(typeof getter!=='function')throw Error('invalid or sparse function counter');
+      new WebAssembly.Instance(signature,{m:{f:getter}});
+      if(getter()!==0)throw Error('nonzero initial function counter');
+      getters.push(getter);
+    }
+  }
   let ret = null, trap = null;
   try { ret = String(inst.exports.main()); }
   catch (e) { trap = String(e && e.message || e).slice(0, 200); }
   if (outputExceeded) throw Error('guest output budget exceeded');
-  const names = Object.keys(inst.exports).filter(n => n.startsWith('__atto_cov_'));
-  if (names.length > maxCounters) throw Error('counter budget exceeded');
   const counters = [];
   for (let i = 0; i < names.length; i++) {
+    if (functionMode) {
+      const v=getters[i]();
+      if(!Number.isInteger(v)||v < -2147483648 || v > 2147483647)throw Error('invalid i32 function counter');
+      counters.push(v>>>0);
+      continue;
+    }
     const g = inst.exports[`__atto_cov_${i}`];
     // Current canonical compiler exports i64 globals. Reject Number-valued
     // globals: i32 and integral f32/f64 cannot be distinguished by JS value.
@@ -67,7 +102,7 @@ function guest(bytes, maxOutput, maxCounters) {
   const panicGlobal = inst.exports.panic_code;
   const panic = panicGlobal === undefined ? 0 : panicGlobal.value;
   if (!Number.isSafeInteger(panic)) throw Error('invalid panic code');
-  return { ret, trap, panic, stdout: out.join(''), counters };
+  return { ret, trap, panic, stdout: out.join(''), counters, profile:functionMode?'functions-v1':'legacy-i64' };
 }
 const source = `import { parentPort, workerData } from 'node:worker_threads';
 try { parentPort.postMessage({ok: (${guest.toString()})(workerData.bytes, workerData.maxOutput, workerData.maxCounters)}); }

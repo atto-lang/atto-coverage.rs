@@ -195,3 +195,19 @@ The Node 22 runner isolates guest compilation/start/main in a worker with a 10-s
 
 ### Host subprocess watchdog
 The Rust host applies a separate 15-second deadline to the trusted Node child, concurrently transfers the exact artifact and drains bounded stdout/stderr (18 MiB plus newline / 64 KiB), and terminates the direct child on error. This is not an OS process-tree or Wasm linear-memory sandbox. The finite admission model is separate from executable Rust qualification.
+
+### Rust/Wasm function inventory compatibility (experimental)
+
+`atto coverage function-inventory GUEST.wasm` inspects the exact artifact's
+`atto.coverage.functions.v1` section and emits its hash plus dense
+`wasm-function/N` identities. A function-only v1 map must use those exact
+ordered IDs, symbols and kind=function; source locations must be supplied
+from independent compiler facts, not invented. No static manifest binding is
+accepted for this pilot. The collector checks the artifact hash and inventory
+before starting Node, then admits only dense, zero-initialized, typed
+read-only () -> i32 getter exports (unsigned conversion on export).
+Legacy i64 global fixtures remain supported separately; their map binding
+is count+artifact hash only. This is compatibility with a trusted compiler
+artifact, not a proof of getter purity, source-to-artifact provenance,
+complete obligations, native AOT execution or G8. Never interpret the
+function-only declared-site gate as full coverage.
