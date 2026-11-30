@@ -11,6 +11,8 @@ jobs:
         run: |
           python3 formal/qualification_model.py
           node proofs/combined-qualification-model.mjs
+          python3 -B proofs/normalized-site-model.py
+          python3 -B -O proofs/normalized-site-model.py
           node proofs/trusted-input-receipt-model.mjs
           python3 proofs/portable_ids.py
           python3 -O proofs/portable_ids.py

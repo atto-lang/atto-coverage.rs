@@ -154,6 +154,33 @@ impl Store {
         self.with_query_budget(||{
             let tx=self.conn.unchecked_transaction()?;
             let bound=self.review_bound_receipts_in(&tx,&p.bound)?;
+            // Check the normalized site inventory against the canonical map
+            // before treating SQL observations as evidence for that map.
+            let (payload,n,backend,target,tree):(String,i64,String,String,String)=tx.query_row(
+                "SELECT payload,site_count,backend,target,source_tree FROM cov_maps WHERE map_id=?1",
+                [&p.bound.map_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)))?;
+            if !(1..=100000).contains(&n){return deny("site inventory budget exceeded");}
+            let map:crate::Map=serde_json::from_str(&payload)?;
+            if map.id()?!=p.bound.map_id||n!=map.sites.len() as i64||n>100000||
+                backend!=map.build.backend||target!=map.build.target||tree!=map.build.source_tree{
+                return deny("canonical map metadata mismatch or site budget exceeded");
+            }
+            {
+                let mut q=tx.prepare(include_str!("bound_semantic_sites.sql"))?;
+                let mut rows=q.query([&p.bound.map_id])?;
+                let mut i=0usize;
+                while let Some(row)=rows.next()?{
+                    let s=map.sites.get(i).ok_or("extra normalized site")?;
+                    if row.get::<_,i64>(0)?!=i as i64||row.get::<_,String>(1)?!=s.semantic_id||
+                       row.get::<_,String>(2)?!=s.kind||row.get::<_,String>(3)?!=s.symbol||
+                       row.get::<_,String>(4)?!=s.file||row.get::<_,u32>(5)?!=s.line||
+                       row.get::<_,u32>(6)?!=s.column{
+                        return deny("normalized site identity mismatch");
+                    }
+                    i+=1;
+                }
+                if i!=map.sites.len(){return deny("missing normalized site");}
+            }
             let semantic=self.qualify_in(&tx,&p.semantic)?;
             let passed=bound["declared_inventory_match"]==true
                 && semantic["policy_gate"]==true && semantic["semantic_gate"]==true;
@@ -235,6 +262,33 @@ mod tests{
         let report=fresh.qualify_bound_semantic(&p).unwrap();
         assert_eq!(report["declared_combined_gate"],true);
         assert_eq!(report["merge_eligible"],false);
+        // Corrupt each normalized field or map metadata independently.
+        for (change,restore) in [
+            ("UPDATE cov_sites SET semantic_id='other'", "UPDATE cov_sites SET semantic_id='cleanup'"),
+            ("UPDATE cov_sites SET kind='branch'", "UPDATE cov_sites SET kind='cleanup'"),
+            ("UPDATE cov_sites SET symbol='g'", "UPDATE cov_sites SET symbol='f'"),
+            ("UPDATE cov_sites SET file='g.atto'", "UPDATE cov_sites SET file='f.atto'"),
+            ("UPDATE cov_sites SET line=2", "UPDATE cov_sites SET line=1"),
+            ("UPDATE cov_sites SET column_no=2", "UPDATE cov_sites SET column_no=1"),
+            ("UPDATE cov_maps SET site_count=2", "UPDATE cov_maps SET site_count=1"),
+            ("UPDATE cov_maps SET backend='java'", "UPDATE cov_maps SET backend='rs'"),
+            ("UPDATE cov_maps SET target='native'", "UPDATE cov_maps SET target='wasm32'"),
+            ("UPDATE cov_maps SET source_tree='other'", "UPDATE cov_maps SET source_tree=lower(hex(zeroblob(20)))"),
+        ] {
+            fresh.conn.execute(change,[]).unwrap();
+            assert!(fresh.qualify_bound_semantic(&p).is_err(),"{change}");
+            assert!(fresh.conn.is_autocommit());
+            if change.contains("source_tree") {
+                fresh.conn.execute("UPDATE cov_maps SET source_tree=?1",[&map.build.source_tree]).unwrap();
+            } else {
+                fresh.conn.execute(restore,[]).unwrap();
+            }
+            assert_eq!(fresh.qualify_bound_semantic(&p).unwrap()["declared_combined_gate"],true);
+        }
+        fresh.conn.execute("INSERT INTO cov_sites VALUES (?1,1,'extra','function','g','g.atto',2,1)",[&id]).unwrap();
+        assert!(fresh.qualify_bound_semantic(&p).is_err());
+        fresh.conn.execute("DELETE FROM cov_sites WHERE ordinal=1",[]).unwrap();
+        assert!(fresh.conn.is_autocommit());
         receipt.run.run_id="retry".into();
         fresh.import_bound_run(&receipt).unwrap();
         assert_eq!(fresh.qualify_bound_semantic(&p).unwrap()["declared_combined_gate"],false);
