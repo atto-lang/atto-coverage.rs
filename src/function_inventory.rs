@@ -9,7 +9,7 @@ const SECTION:&str="atto.coverage.functions.v1";
 const MAX_FUNCTIONS:usize=4096;
 const MAX_ARTIFACT:u64=128*1024*1024;
 
-fn leb(data:&mut &[u8])->Result<usize>{
+fn leb(data:&mut &[u8],canonical:bool)->Result<usize>{
     let mut value=0u32;
     for i in 0..5 {
         let (&b,tail)=data.split_first().ok_or("truncated uleb")?;
@@ -17,7 +17,7 @@ fn leb(data:&mut &[u8])->Result<usize>{
         if i==4 && b>15{return Err("uleb overflow".into());}
         value|=((b&127) as u32)<<(7*i);
         if b&128==0 {
-            if i>0&&b==0{return Err("noncanonical uleb".into());}
+            if canonical&&i>0&&b==0{return Err("noncanonical uleb".into());}
             return Ok(value as usize);
         }
     }
@@ -27,8 +27,8 @@ fn take<'a>(data:&mut &'a [u8],n:usize)->Result<&'a [u8]>{
     if n>data.len(){return Err("truncated wasm section".into());}
     let (head,tail)=data.split_at(n);*data=tail;Ok(head)
 }
-fn name<'a>(data:&mut &'a [u8])->Result<&'a str>{
-    let n=leb(data)?;
+fn name<'a>(data:&mut &'a [u8],canonical:bool)->Result<&'a str>{
+    let n=leb(data,canonical)?;
     Ok(std::str::from_utf8(take(data,n)?)?)
 }
 pub(crate) fn parse(mut bytes:&[u8])->Result<Option<Vec<String>>>{
@@ -36,16 +36,18 @@ pub(crate) fn parse(mut bytes:&[u8])->Result<Option<Vec<String>>>{
     let mut found=None;
     while !bytes.is_empty(){
         let id=take(&mut bytes,1)?[0];
-        let n=leb(&mut bytes)?;
+        // Wasm permits padded u32 LEB encodings in its outer framing.
+        // Only our own inventory payload requires canonical encodings.
+        let n=leb(&mut bytes,false)?;
         let mut section=take(&mut bytes,n)?;
         if id!=0{continue;}
-        if name(&mut section)?!=SECTION{continue;}
+        if name(&mut section,false)?!=SECTION{continue;}
         if found.is_some(){return Err("duplicate function inventory".into());}
-        let count=leb(&mut section)?;
+        let count=leb(&mut section,true)?;
         if !(1..=MAX_FUNCTIONS).contains(&count){return Err("invalid function inventory count".into());}
         let mut symbols=Vec::with_capacity(count);
         for _ in 0..count{
-            let symbol=name(&mut section)?;
+            let symbol=name(&mut section,true)?;
             if !crate::valid_id(symbol){return Err("invalid function symbol".into());}
             symbols.push(symbol.to_owned());
         }
@@ -87,6 +89,11 @@ pub fn inspect(path:&Path)->Result<Value>{
    assert!(parse(&section(p)).is_err(),"{p:?}");
   }
   let mut duplicate=b.clone();duplicate.extend_from_slice(&b[8..]);assert!(parse(&duplicate).is_err());
+  let mut padded=b.clone();padded[9]|=0x80;padded.insert(10,0);
+  assert_eq!(parse(&padded).unwrap().unwrap(),vec!["f","g"]);
+  // Legacy custom section with padded length and no coverage inventory.
+  let mut legacy=b"\0asm\x01\0\0\0".to_vec();legacy.extend([0,0x82,0,1,b'x']);
+  assert!(parse(&legacy).unwrap().is_none());
  }
 }
 
