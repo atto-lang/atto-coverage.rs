@@ -6,8 +6,44 @@ const bytes = readFileSync(0);
 const MAX_OUTPUT = 1024 * 1024;
 const MAX_COUNTERS = 1_000_000;
 const TIMEOUT_MS = 10_000;
+function readFunctionInventory(bytes) {
+  let pos = 0;
+  function u32() {
+    let value = 0;
+    for (let i = 0; i < 5; i++) {
+      if (pos >= bytes.length) throw Error('truncated function inventory');
+      const b = bytes[pos++];
+      if (i === 4 && b > 15) throw Error('inventory uleb overflow');
+      value += (b & 127) * 2 ** (7 * i);
+      if (!(b & 128)) {
+        if (i > 0 && b === 0) throw Error('noncanonical inventory uleb');
+        return value;
+      }
+    }
+    throw Error('inventory uleb overflow');
+  }
+  const count = u32();
+  if (count < 1 || count > 4096) throw Error('invalid function inventory count');
+  // Rust's str::from_utf8 retains an initial BOM and rejects invalid UTF-8.
+  const decoder = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true});
+  for (let i = 0; i < count; i++) {
+    const length = u32();
+    if (length < 1 || length > 512 || length > bytes.length - pos)
+      throw Error('invalid function inventory symbol length');
+    const symbol = decoder.decode(bytes.subarray(pos, pos + length));
+    if (/[\u0000-\u001f\u007f-\u009f]/u.test(symbol))
+      throw Error('invalid function inventory symbol');
+    pos += length;
+  }
+  if (pos !== bytes.length) throw Error('trailing function inventory bytes');
+  return count;
+}
 function guest(bytes, maxOutput, maxCounters) {
   const mod = new WebAssembly.Module(bytes);
+  const metadata = WebAssembly.Module.customSections(mod, 'atto.coverage.functions.v1');
+  if (metadata.length > 1) throw Error('duplicate function inventory');
+  const functionMode = metadata.length === 1;
+  const inventoryCount = functionMode ? readFunctionInventory(new Uint8Array(metadata[0])) : 0;
   let mem, outputBytes = 0, outputExceeded = false;
   const out = [];
   function append(s) {
@@ -47,9 +83,6 @@ function guest(bytes, maxOutput, maxCounters) {
   const inst = new WebAssembly.Instance(mod, { atto });
   mem = inst.exports.memory;
   if (typeof inst.exports.main !== 'function') throw Error('missing main');
-  const metadata = WebAssembly.Module.customSections(mod, 'atto.coverage.functions.v1');
-  if (metadata.length > 1) throw Error('duplicate function inventory');
-  const functionMode = metadata.length === 1;
   const names = Object.keys(inst.exports).filter(n => n.startsWith('__atto_cov_'));
   if (names.length > maxCounters || (functionMode && (names.length === 0 || names.length > 4096)))
     throw Error('counter budget exceeded');
@@ -60,16 +93,7 @@ function guest(bytes, maxOutput, maxCounters) {
   ])) : null;
   const getters = [];
   if (functionMode) {
-    const bytes = new Uint8Array(metadata[0]);
-    let n = 0, shift = 0, done = false;
-    for (let i=0;i<5 && i<bytes.length;i++) {
-      const b=bytes[i];
-      if (i===4 && b>15) throw Error('inventory count overflow');
-      n += (b&127)*2**shift;
-      if (!(b&128)) { if(i>0&&b===0)throw Error('noncanonical inventory count');done=true;break; }
-      shift+=7;
-    }
-    if(!done||n!==names.length)throw Error('function counter count mismatch');
+    if (inventoryCount !== names.length) throw Error('function counter count mismatch');
     for (let i=0;i<names.length;i++) {
       const getter=inst.exports['__atto_cov_fn_'+i];
       if(typeof getter!=='function')throw Error('invalid or sparse function counter');
@@ -105,6 +129,7 @@ function guest(bytes, maxOutput, maxCounters) {
   return { ret, trap, panic, stdout: out.join(''), counters, profile:functionMode?'functions-v1':'legacy-i64' };
 }
 const source = `import { parentPort, workerData } from 'node:worker_threads';
+const readFunctionInventory = (${readFunctionInventory.toString()});
 try { parentPort.postMessage({ok: (${guest.toString()})(workerData.bytes, workerData.maxOutput, workerData.maxCounters)}); }
 catch(e) { parentPort.postMessage({error: String(e?.message || e).slice(0,200)}); }`;
 const worker = new Worker(new URL('data:text/javascript,' + encodeURIComponent(source)), {
