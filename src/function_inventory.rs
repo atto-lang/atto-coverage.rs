@@ -115,3 +115,37 @@ pub fn inspect(path:&Path)->Result<Value>{
   let mut wrong=map;wrong.sites.pop();assert!(validate_map(&wrong,&symbols).is_err());
  }
 }
+
+#[cfg(test)]
+mod framing_boundary_tests {
+    use super::*;
+
+    #[test]
+    fn rejects_invalid_outer_framing_and_preserves_padded_names() {
+        let header = b"\0asm\x01\0\0\0";
+        let mut body = vec![(SECTION.len() as u8) | 0x80, 0];
+        body.extend_from_slice(SECTION.as_bytes());
+        body.extend_from_slice(&[1, 1, b'f']);
+        let mut valid = header.to_vec();
+        valid.extend_from_slice(&[0, body.len() as u8]);
+        valid.extend_from_slice(&body);
+        assert_eq!(parse(&valid).unwrap().unwrap(), vec!["f"]);
+        for end in 0..valid.len() {
+            if end == header.len() {
+                assert!(parse(&valid[..end]).unwrap().is_none());
+            } else {
+                assert!(parse(&valid[..end]).is_err(), "prefix {end}");
+            }
+        }
+        for length in [
+            &[0x80][..],
+            &[0xff, 0xff, 0xff, 0xff, 0x10][..],
+            &[0x80, 0x80, 0x80, 0x80, 0x80, 0][..],
+        ] {
+            let mut invalid = header.to_vec();
+            invalid.push(0);
+            invalid.extend_from_slice(length);
+            assert!(parse(&invalid).is_err());
+        }
+    }
+}
