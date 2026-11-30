@@ -40,6 +40,7 @@ jobs:
         run: |
           python3 formal/bounded_runner.py
           python3 formal/function_inventory_runner.py
+          python3 -B -O formal/function_inventory_runner.py
           node formal/function_inventory_metadata.mjs
       - name: Rust versions
         run: rustc --version && cargo --version

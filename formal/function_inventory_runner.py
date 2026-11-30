@@ -14,7 +14,7 @@ def s(n):
 def name(x):b=x.encode();return u(len(b))+b
 def sec(i,b):return bytes([i])+u(len(b))+b
 def vec(xs):return u(len(xs))+b''.join(xs)
-def module(val=1,typ=127,initial=0,meta=1,export='__atto_cov_fn_0',duplicate=False,params=b'',legacy=False):
+def module(val=1,typ=127,initial=0,meta=1,export='__atto_cov_fn_0',duplicate=False,params=b'',legacy=False,payload=None):
  def const(v):return {127:lambda:b'\x41'+s(v),126:lambda:b'\x42'+s(v),125:lambda:b'\x43'+struct.pack('<f',v),124:lambda:b'\x44'+struct.pack('<d',v)}[typ]()
  types=[b'\x60\x00\x01\x7f',b'\x60'+u(len(params))+params+b'\x01'+bytes([typ])]
  glob=bytes([typ,1])+const(initial)+b'\x0b'
@@ -24,7 +24,7 @@ def module(val=1,typ=127,initial=0,meta=1,export='__atto_cov_fn_0',duplicate=Fal
  exp=[name('main')+b'\x00\x00',name(export)+(b'\x03\x00' if legacy else b'\x00\x01')]
  m=b'\0asm\x01\0\0\0'+sec(1,vec(types))+sec(3,vec([b'\0',b'\1']))+sec(6,vec([glob]))+sec(7,vec(exp))+sec(10,vec([body(main),body(getter)]))
  if meta is not None:
-  custom=sec(0,name('atto.coverage.functions.v1')+u(meta)+name('main'))
+  custom=sec(0,name('atto.coverage.functions.v1')+(u(meta)+name('main') if payload is None else payload))
   m+=custom*(2 if duplicate else 1)
  return m
 cases=[]
@@ -33,13 +33,22 @@ for n in [0,1,2147483647,2147483648,4294967294,4294967295]:
  cases.append((f'getter-{n}',module(v),0,n,'functions-v1'))
 for typ in [126,125,124]:cases.append((f'wrong-type-{typ}',module(1,typ=typ),4,None,None))
 cases += [('wrong-arity',module(params=b'\x7f'),4,None,None),('nonzero-initial',module(initial=1),4,None,None),('count-mismatch',module(meta=2),4,None,None),('duplicate',module(duplicate=True),4,None,None),('sparse',module(export='__atto_cov_fn_1'),4,None,None),('no-metadata',module(meta=None),4,None,None),('legacy',module(1,typ=126,meta=None,export='__atto_cov_0',legacy=True),0,1,'legacy-i64')]
+# Exercise the full worker, not only the extracted metadata parser.
+for symbol in ['日本語','\ufeff','x'*512]:
+ cases.append(('valid-symbol',module(payload=u(1)+name(symbol)),0,1,'functions-v1'))
+for label,payload in [('empty-symbol',u(1)+name('')),('oversized-symbol',u(1)+name('x'*513)),
+ ('control-symbol',u(1)+name('a\x00')),('missing-symbol',u(1)),('trailing-data',u(1)+name('main')+b'\0'),
+ ('invalid-utf8',u(1)+u(1)+b'\xff'),('noncanonical-length',u(1)+b'\x81\x00a')]:
+ cases.append((label,module(payload=payload),4,None,None))
+def need(ok,detail):
+ if not ok:raise AssertionError(detail)
 def run(c):
  n,b,code,hit,profile=c
  r=subprocess.run(['node','--input-type=module','-e',R],input=b,capture_output=True,timeout=16)
- assert r.returncode==code,(n,r.returncode,r.stderr,r.stdout)
+ need(r.returncode==code,(n,r.returncode,r.stderr,r.stdout))
  if code==0:
-  j=json.loads(r.stdout);assert j['ret']=='42' and j['counters']==[hit] and j['profile']==profile,(n,j)
- else:assert not r.stdout,(n,r.stdout)
+  j=json.loads(r.stdout);need(j['ret']=='42' and j['counters']==[hit] and j['profile']==profile,(n,j))
+ else:need(not r.stdout,(n,r.stdout))
  return n
 with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
  for n in ex.map(run,cases):print(n,'PASS')
@@ -51,6 +60,6 @@ for order,ids,kind,sym,manifest in itertools.product(itertools.permutations(rang
  rows=[(ids[i],kind[i],sym[i]) for i in order]
  actual=not manifest and all(row==(i,'function',symbols[i]) for i,row in enumerate(rows))
  expected=not manifest and rows==[(0,'function','a'),(1,'function','b')]
- assert actual==expected
+ need(actual==expected,rows)
  count+=1;admit+=actual
 print(f'{count}/{count} bounded map worlds, {admit} admitted (reference only)')
