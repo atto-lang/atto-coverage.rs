@@ -26,6 +26,14 @@ jobs:
           python3 formal/counter_quiescence_model.py
           python3 formal/quiescent_bank_model.py
           node formal/quiescent_packed_refinement.mjs
+          node formal/actor_snapshot_model.mjs
+          python3 formal/cohort_adapter_model.py
+          python3 -O formal/cohort_adapter_model.py
+          node formal/actor_retirement_model.mjs
+          node formal/coverage_happens_before_model.mjs
+          node formal/receive_lease_coverage_model.mjs
+          python3 -B formal/invocation_attribution_model.py
+          python3 -B -O formal/invocation_attribution_model.py
       - name: Native quiescent-bank reference (not guest)
         run: |
           for cxx in g++ clang++; do
@@ -66,3 +74,31 @@ jobs:
         run: python3 formal/probe_mutations.py
       - name: Prove bounded reference invariants with Z3
         run: python3 formal/check_smt.py
+      - name: Prove saturating actor aggregation at full u32 width
+        run: |
+          z3 formal/actor_aggregate.smt2 > /tmp/aggregate-results
+          printf '%s\n' unsat unsat unsat unsat unsat sat sat | diff - /tmp/aggregate-results
+      - name: Prove full-width quiescent bank word invariants
+        run: |
+          z3 -smt2 formal/quiescent_word.smt2 > /tmp/quiescent-word-results
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat sat | diff - /tmp/quiescent-word-results
+      - name: Prove full-width quiescent bank transition composition
+        run: |
+          z3 -smt2 formal/quiescent_composition.smt2 > /tmp/quiescent-composition-results
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat | diff - /tmp/quiescent-composition-results
+      - name: Prove full-width three-slot actor roster admission
+        run: |
+          z3 -smt2 formal/actor_roster.smt2 > /tmp/actor-roster-results
+          printf '%s\n' unsat unsat unsat unsat sat sat sat | diff - /tmp/actor-roster-results
+      - name: Prove full-width actor map and session composition
+        run: |
+          z3 -smt2 formal/actor_session.smt2 > /tmp/actor-session-results
+          printf '%s\n' unsat unsat unsat unsat sat sat sat | diff - /tmp/actor-session-results
+      - name: Prove serialized once-only publication contract
+        run: |
+          z3 -smt2 formal/coverage_publication.smt2 > /tmp/coverage-publication-results
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat sat sat sat | diff - /tmp/coverage-publication-results
+      - name: Prove full-width nonwrapping actor incarnation issuance
+        run: |
+          z3 -smt2 formal/actor_incarnation.smt2 > /tmp/actor-incarnation-results
+          printf '%s\n' unsat unsat unsat unsat unsat sat sat sat | diff - /tmp/actor-incarnation-results
