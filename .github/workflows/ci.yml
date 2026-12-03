@@ -50,6 +50,7 @@ jobs:
           python3 formal/function_inventory_runner.py
           python3 -B -O formal/function_inventory_runner.py
           node formal/function_inventory_metadata.mjs
+          node formal/site-getter-runner.mjs
           python3 -B formal/combined_wasm_profiles.py
           python3 -B -O formal/combined_wasm_profiles.py
           python3 -B formal/counter_ordinal_model.py
