@@ -148,10 +148,20 @@ impl Store {
     /// If any validation or insertion fails, neither a new map nor a
     /// partial run becomes visible. Standalone imports remain separate APIs.
     pub fn import_map_and_run(&mut self, map: &Map, run: &Run) -> Result<String> {
+        self.import_map_and_run_inner(map, run, None)
+    }
+
+    /// Publish the map, bound receipt and every dependent row together.
+    pub fn import_map_and_bound_run(&mut self, map: &Map, receipt: &bound_receipts::BoundRun) -> Result<String> {
+        Self::validate_bound_run(receipt)?;
+        self.import_map_and_run_inner(map, &receipt.run, Some(&receipt.binding))
+    }
+
+    fn import_map_and_run_inner(&mut self, map: &Map, run: &Run, binding: Option<&bound_receipts::Binding>) -> Result<String> {
         if map.id()? != run.map_id { return deny("run map identity mismatch"); }
         let tx = self.conn.transaction()?;
         let id = Self::import_map_tx(&tx, map)?;
-        Self::import_run_tx(&tx, run, None)?;
+        Self::import_run_tx(&tx, run, binding)?;
         tx.commit()?;
         Ok(id)
     }
@@ -176,11 +186,15 @@ impl Store {
         self.import_run_inner(run,None)
     }
     pub fn import_bound_run(&mut self, receipt:&bound_receipts::BoundRun)->Result<()> {
+        Self::validate_bound_run(receipt)?;
+        self.import_run_inner(&receipt.run,Some(&receipt.binding))
+    }
+    fn validate_bound_run(receipt: &bound_receipts::BoundRun) -> Result<()> {
         receipt.binding.validate()?;
         if !bound_receipts::portable_id(&receipt.run.run_id) || !bound_receipts::portable_id(&receipt.run.test_id) {
             return deny("invalid portable bound test or run ID");
         }
-        self.import_run_inner(&receipt.run,Some(&receipt.binding))
+        Ok(())
     }
     fn import_run_inner(&mut self, run: &Run, binding:Option<&bound_receipts::Binding>) -> Result<()> {
         let tx = self.conn.transaction()?;
@@ -334,8 +348,8 @@ mod atomic_collection_tests {
         (map, run)
     }
 
-    fn counts(s: &Store) -> [i64; 5] {
-        ["cov_maps", "cov_sites", "cov_runs", "cov_hits", "cov_assertions"].map(|table|
+    fn counts(s: &Store) -> [i64; 6] {
+        ["cov_maps", "cov_sites", "cov_runs", "cov_hits", "cov_assertions", "cov_run_bindings_v1"].map(|table|
             s.conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0)).unwrap())
     }
 
@@ -344,33 +358,86 @@ mod atomic_collection_tests {
         let mut s = store();
         let (map, run) = fixture("prior", "prior-run");
         let id = s.import_map_and_run(&map, &run).unwrap();
-        assert_eq!(counts(&s), [1, 1, 1, 1, 0]);
+        assert_eq!(counts(&s), [1, 1, 1, 1, 0, 0]);
         assert_eq!(s.import_map_and_run(&map, &run).unwrap(), id);
-        assert_eq!(counts(&s), [1, 1, 1, 1, 0]);
+        assert_eq!(counts(&s), [1, 1, 1, 1, 0, 0]);
 
         let (new_map, new_run) = fixture("new", "new-run");
         let mut bad = new_run.clone();
         bad.hits.clear();
         assert!(s.import_map_and_run(&new_map, &bad).is_err());
-        assert_eq!(counts(&s), [1, 1, 1, 1, 0]);
+        assert_eq!(counts(&s), [1, 1, 1, 1, 0, 0]);
         bad = new_run.clone();
         bad.run_id = run.run_id.clone();
         assert!(s.import_map_and_run(&new_map, &bad).is_err());
-        assert_eq!(counts(&s), [1, 1, 1, 1, 0]);
+        assert_eq!(counts(&s), [1, 1, 1, 1, 0, 0]);
         bad = new_run.clone();
         bad.map_id = id.clone();
         assert!(s.import_map_and_run(&new_map, &bad).is_err());
-        assert_eq!(counts(&s), [1, 1, 1, 1, 0]);
+        assert_eq!(counts(&s), [1, 1, 1, 1, 0, 0]);
 
         // Force a failure after map, site and run insertion.
         s.conn.execute_batch("CREATE TEMP TRIGGER reject_hit BEFORE INSERT ON cov_hits
             BEGIN SELECT RAISE(ABORT, 'injected hit write failure'); END;").unwrap();
         assert!(s.import_map_and_run(&new_map, &new_run).is_err());
-        assert_eq!(counts(&s), [1, 1, 1, 1, 0]);
+        assert_eq!(counts(&s), [1, 1, 1, 1, 0, 0]);
         assert_eq!(s.summary(&id).unwrap()["covered"], 1);
         s.conn.execute_batch("DROP TRIGGER reject_hit;").unwrap();
 
         assert_eq!(s.import_map_and_run(&new_map, &new_run).unwrap(), new_map.id().unwrap());
-        assert_eq!(counts(&s), [2, 2, 2, 2, 0]);
+        assert_eq!(counts(&s), [2, 2, 2, 2, 0, 0]);
+    }
+
+    #[test]
+    fn bound_publication_preserves_binding_and_rolls_back_late_assertion_failure() {
+        let mut s = store();
+        let (prior, run) = fixture("prior-bound", "prior-run");
+        let receipt = bound_receipts::BoundRun {
+            run,
+            binding: bound_receipts::Binding {
+                test_sha256: "d".repeat(64),
+                inventory_sha256: "e".repeat(64),
+                artifact_sha256: prior.build.artifact_sha256.clone(),
+            },
+        };
+        let id = s.import_map_and_bound_run(&prior, &receipt).unwrap();
+        assert_eq!(counts(&s), [1, 1, 1, 1, 0, 1]);
+        assert_eq!(s.import_map_and_bound_run(&prior, &receipt).unwrap(), id);
+        let mut conflict = receipt.clone();
+        conflict.binding.test_sha256 = "f".repeat(64);
+        assert!(s.import_map_and_bound_run(&prior, &conflict).is_err());
+        assert!(s.import_map_and_run(&prior, &receipt.run).is_err());
+        assert_eq!(counts(&s), [1, 1, 1, 1, 0, 1]);
+
+        let (new_map, mut new_run) = fixture("new-bound", "new-run");
+        new_run.assertions.push(Assertion { ordinal: 0, contract_id: "contract".into(), passed: true });
+        let next = bound_receipts::BoundRun { run: new_run, binding: receipt.binding.clone() };
+        let mut bad = next.clone();
+        bad.binding.artifact_sha256 = "f".repeat(64);
+        assert!(s.import_map_and_bound_run(&new_map, &bad).is_err());
+        bad = next.clone();
+        bad.binding.inventory_sha256 = "invalid".into();
+        assert!(s.import_map_and_bound_run(&new_map, &bad).is_err());
+        bad = next.clone();
+        bad.run.run_id = "nonportable@run".into();
+        assert!(s.import_map_and_bound_run(&new_map, &bad).is_err());
+        assert_eq!(counts(&s), [1, 1, 1, 1, 0, 1]);
+
+        // Fail after the map, run, binding and hit have already been inserted.
+        s.conn.execute_batch("CREATE TEMP TRIGGER reject_assertion BEFORE INSERT ON cov_assertions
+            BEGIN SELECT RAISE(ABORT, 'injected assertion write failure'); END;").unwrap();
+        assert!(s.import_map_and_bound_run(&new_map, &next).is_err());
+        assert_eq!(counts(&s), [1, 1, 1, 1, 0, 1]);
+        assert_eq!(s.summary(&id).unwrap()["runs"], 1);
+        s.conn.execute_batch("DROP TRIGGER reject_assertion;").unwrap();
+        assert_eq!(s.import_map_and_bound_run(&new_map, &next).unwrap(), new_map.id().unwrap());
+        assert_eq!(counts(&s), [2, 2, 2, 2, 1, 2]);
+
+        // A previously unbound receipt may never acquire a retroactive binding.
+        let (unbound_map, unbound_run) = fixture("unbound", "unbound-run");
+        s.import_map_and_run(&unbound_map, &unbound_run).unwrap();
+        let retroactive = bound_receipts::BoundRun { run: unbound_run, binding: receipt.binding };
+        assert!(s.import_map_and_bound_run(&unbound_map, &retroactive).is_err());
+        assert_eq!(counts(&s), [3, 3, 3, 3, 1, 2]);
     }
 }
