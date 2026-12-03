@@ -93,3 +93,38 @@ jobs:
         run: |
           z3 -smt2 formal/combined_counter_profile.smt2 > /tmp/combined-counter-profile
           printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat sat | diff - /tmp/combined-counter-profile
+
+  compiler-collector-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      SOURCE_SHA: 7a85493f7ef9bf889ca7553a9ee6773de6701d4e
+      SOURCE_TREE: d7bb6dddf790278e6063306fce5acdc8a570c04b
+      GIT_TERMINAL_PROMPT: '0'
+      GIT_CONFIG_NOSYSTEM: '1'
+      GIT_CONFIG_GLOBAL: /dev/null
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Build exact public compiler
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/atto-public-source"
+          git init -q "$dir"
+          git -C "$dir" -c credential.helper= -c http.extraHeader= fetch --no-tags --depth=1 https://github.com/atto-lang/atto-source.rs.git "$SOURCE_SHA"
+          git -C "$dir" checkout --detach FETCH_HEAD
+          test "$(git -C "$dir" rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git -C "$dir" rev-parse 'HEAD^{tree}')" = "$SOURCE_TREE"
+          git -C "$dir" fsck --full --strict --no-reflogs
+          test "$(git -C "$dir" ls-tree -r --full-tree HEAD | wc -l)" -eq 1926
+          test -z "$(git -C "$dir" status --porcelain)"
+          (cd "$dir" && cargo build --locked --offline --bin attoc)
+          printf 'SOURCE_COMMIT=%s SOURCE_TREE=%s\n' "$SOURCE_SHA" "$SOURCE_TREE"
+      - name: Build collector and execute guest-to-SQLite-to-MCP qualification
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --locked --bin atto-coverage
+          node formal/compiler-collector-e2e.mjs "$RUNNER_TEMP/atto-public-source" "$RUNNER_TEMP/atto-public-source/target/debug/attoc" "$PWD/target/debug/atto-coverage"
