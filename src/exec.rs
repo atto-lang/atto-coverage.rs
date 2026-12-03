@@ -135,7 +135,11 @@ fn execute_inner(map:&Map,wasm:&Path,test_id:&str,node:&str,inputs:Option<&[Stri
     }
     let map_id = map.id()?;
     let inventory = crate::function_inventory::parse(&bytes)?;
+    let site_count = crate::function_inventory::parse_site_count(&bytes)?;
+    if inventory.is_some() && site_count.is_some() { return Err("mixed coverage inventories".into()); }
     if let Some(symbols) = &inventory { crate::function_inventory::validate_map(map,symbols)?; }
+    if let Some(count) = site_count { crate::function_inventory::validate_site_map(map,count)?; }
+    else if crate::function_inventory::site_config(map) { return Err("missing site getter inventory".into()); }
     // The child consumes the same bytes we hashed, not a reopened filename.
     // No temporary script or guest path to replace between check and use.
     let mut cmd=Command::new(node);
@@ -148,7 +152,7 @@ fn execute_inner(map:&Map,wasm:&Path,test_id:&str,node:&str,inputs:Option<&[Stri
     let v:Value=serde_json::from_slice(&output)?;
     if v.get("unsupported").is_some(){return Err("unsupported runner import or export".into());}
     let profile = v["profile"].as_str().ok_or("missing counter ABI profile")?;
-    let expected = if inventory.is_some() { "functions-v1" } else { "legacy-i64" };
+    let expected = if inventory.is_some() { "functions-v1" } else if site_count.is_some() { "sites-v1" } else { "legacy-i64" };
     if profile != expected { return Err("runner counter ABI mismatch".into()); }
     let counters: Vec<u64> = v["counters"].as_array().ok_or("runner output lacks counters")?
         .iter().map(|c| c.as_u64().ok_or("non-integer counter")).collect::<std::result::Result<_, _>>()?;

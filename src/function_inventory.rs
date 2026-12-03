@@ -6,6 +6,8 @@ use sha2::{Digest,Sha256};
 use std::{io::Read,path::Path};
 
 const SECTION:&str="atto.coverage.functions.v1";
+const SITE_SECTION:&str="atto.coverage.sites.v1";
+const SITE_CONFIG:&str="atto-coverage-config-v1;mode=full;backend=atto-source.rs;target=wasm32-browser-guest;site-keys=checked-ordinal-v1;counter-abi=site-getters-v1";
 const MAX_FUNCTIONS:usize=4096;
 const MAX_ARTIFACT:u64=128*1024*1024;
 
@@ -55,6 +57,35 @@ pub(crate) fn parse(mut bytes:&[u8])->Result<Option<Vec<String>>>{
         found=Some(symbols);
     }
     Ok(found)
+}
+pub(crate) fn parse_site_count(mut bytes:&[u8])->Result<Option<usize>> {
+    if take(&mut bytes,8)?!=b"\0asm\x01\0\0\0"{return Err("invalid Wasm header".into());}
+    let mut found=None;
+    while !bytes.is_empty(){
+        let id=take(&mut bytes,1)?[0];
+        let n=leb(&mut bytes,false)?;
+        let mut section=take(&mut bytes,n)?;
+        if id!=0 || name(&mut section,false)?!=SITE_SECTION{continue;}
+        if found.is_some(){return Err("duplicate site inventory".into());}
+        let count=leb(&mut section,true)?;
+        if !(1..=1_000_000).contains(&count) || !section.is_empty(){return Err("invalid site inventory".into());}
+        found=Some(count);
+    }
+    Ok(found)
+}
+pub(crate) fn site_config(map:&Map)->bool {
+    map.build.config_sha256 == format!("{:x}",Sha256::digest(SITE_CONFIG.as_bytes()))
+}
+// Count metadata cannot attest semantic IDs; rely on the exact artifact/map
+// binding and require canonical order. Do not infer source provenance.
+pub(crate) fn validate_site_map(map:&Map,count:usize)->Result<()> {
+    if !site_config(map) || map.build.backend!="atto-source.rs" || map.build.target!="wasm32-browser-guest" || map.sites.len()!=count {
+        return Err("site getter map profile/count mismatch".into());
+    }
+    if map.sites.windows(2).any(|p|p[0].semantic_id>=p[1].semantic_id) {
+        return Err("site getter map must use canonical identity order".into());
+    }
+    Ok(())
 }
 fn id(i:usize)->String{format!("wasm-function/{i}")}
 pub(crate) fn validate_map(map:&Map,symbols:&[String])->Result<()>{
@@ -147,5 +178,25 @@ mod framing_boundary_tests {
             invalid.extend_from_slice(length);
             assert!(parse(&invalid).is_err());
         }
+    }
+}
+
+#[cfg(test)]
+mod site_count_tests {
+    use super::*;
+    fn section(payload:&[u8])->Vec<u8>{
+        let mut body=vec![SITE_SECTION.len() as u8];body.extend(SITE_SECTION.as_bytes());body.extend(payload);
+        let mut b=b"\0asm\x01\0\0\0".to_vec();b.extend([0,body.len() as u8]);b.extend(body);b
+    }
+    #[test]fn canonical_site_count(){
+        for (p,n) in [(&[1][..],1),(&[0x80,1][..],128),(&[0xc0,0x84,0x3d][..],1_000_000)] {
+            assert_eq!(parse_site_count(&section(p)).unwrap(),Some(n));
+        }
+        for p in [&[][..],&[0],&[0x81,0],&[1,0],&[0xc1,0x84,0x3d],&[0xff,0xff,0xff,0xff,0x10]]{
+            assert!(parse_site_count(&section(p)).is_err());
+        }
+        let mut duplicate=section(&[1]);duplicate.extend_from_slice(&section(&[1])[8..]);
+        assert!(parse_site_count(&duplicate).is_err());
+        assert_eq!(parse_site_count(b"\0asm\x01\0\0\0").unwrap(),None);
     }
 }

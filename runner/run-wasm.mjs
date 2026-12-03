@@ -51,6 +51,22 @@ function readFunctionInventory(bytes) {
   if (pos !== bytes.length) throw Error('trailing function inventory bytes');
   return count;
 }
+// The full-site ABI carries only a canonical dense counter count, not site IDs.
+function readSiteInventory(bytes, maxCounters) {
+  let count = 0;
+  for (let i = 0; i < 5; i++) {
+    if (i >= bytes.length) throw Error('truncated site inventory');
+    const b = bytes[i];
+    if (i === 4 && b > 15) throw Error('site inventory uleb overflow');
+    count += (b & 127) * 2 ** (7 * i);
+    if (!(b & 128)) {
+      if ((i > 0 && b === 0) || bytes.length !== i + 1 ||
+          count < 1 || count > maxCounters) throw Error('invalid site inventory');
+      return count;
+    }
+  }
+  throw Error('site inventory uleb overflow');
+}
 // Narrow classic-Wasm signature admission. Call only after engine validation.
 // This checks the exported, defined main type, not merely JS argument coercion.
 function requireScalarAbi(bytes, arity) {
@@ -123,7 +139,11 @@ function guest(bytes, maxOutput, maxCounters, scalarInputs) {
   const metadata = WebAssembly.Module.customSections(mod, 'atto.coverage.functions.v1');
   if (metadata.length > 1) throw Error('duplicate function inventory');
   const functionMode = metadata.length === 1;
-  const inventoryCount = functionMode ? readFunctionInventory(new Uint8Array(metadata[0])) : 0;
+  const siteMetadata = WebAssembly.Module.customSections(mod, 'atto.coverage.sites.v1');
+  if (siteMetadata.length > 1 || (functionMode && siteMetadata.length)) throw Error('mixed or duplicate coverage inventory');
+  const siteMode = siteMetadata.length === 1;
+  const inventoryCount = functionMode ? readFunctionInventory(new Uint8Array(metadata[0])) :
+    siteMode ? readSiteInventory(new Uint8Array(siteMetadata[0]), maxCounters) : 0;
   let mem, outputBytes = 0, outputExceeded = false;
   const out = [];
   function append(s) {
@@ -170,19 +190,22 @@ function guest(bytes, maxOutput, maxCounters, scalarInputs) {
     throw Error('counter budget exceeded');
   // Importing an exported Wasm function into this exact () -> i32 signature
   // validates its Wasm type; JS Number alone cannot distinguish floats.
-  const signature = functionMode ? new WebAssembly.Module(Uint8Array.from([
-    0,97,115,109,1,0,0,0, 1,5,1,96,0,1,127, 2,7,1,1,109,1,102,0,0
+  const signature = (functionMode || siteMode) ? new WebAssembly.Module(Uint8Array.from([
+    0,97,115,109,1,0,0,0, 1,5,1,96,0,1,siteMode?126:127, 2,7,1,1,109,1,102,0,0
   ])) : null;
   const getters = [];
-  if (functionMode) {
-    if (inventoryCount !== names.length) throw Error('function counter count mismatch');
+  if (functionMode || siteMode) {
+    if (inventoryCount !== names.length) throw Error('getter counter count mismatch');
+    const prefix = siteMode ? '__atto_cov_site_' : '__atto_cov_fn_';
     for (let i=0;i<names.length;i++) {
-      const getter=inst.exports['__atto_cov_fn_'+i];
-      if(typeof getter!=='function')throw Error('invalid or sparse function counter');
+      const getter=inst.exports[prefix+i];
+      if(typeof getter!=='function')throw Error('invalid or sparse coverage getter');
       new WebAssembly.Instance(signature,{m:{f:getter}});
-      if(getter()!==0)throw Error('nonzero initial function counter');
+      if(getter()!==(siteMode?0n:0))throw Error('nonzero initial coverage counter');
       getters.push(getter);
     }
+  } else if (names.some(n=>n.startsWith('__atto_cov_site_') || n.startsWith('__atto_cov_fn_'))) {
+    throw Error('getter export without inventory');
   }
   let ret = null, trap = null, result;
   try { result = scalarInputs === null ? inst.exports.main() : inst.exports.main(...scalarInputs.map(v => BigInt(v))); }
@@ -201,6 +224,12 @@ function guest(bytes, maxOutput, maxCounters, scalarInputs) {
       counters.push(v>>>0);
       continue;
     }
+    if (siteMode) {
+      const v = getters[i]();
+      if (typeof v !== 'bigint' || v < 0n || v > 4294967295n) throw Error('invalid i64 site counter');
+      counters.push(Number(v));
+      continue;
+    }
     const g = inst.exports[`__atto_cov_${i}`];
     // Current canonical compiler exports i64 globals. Reject Number-valued
     // globals: i32 and integral f32/f64 cannot be distinguished by JS value.
@@ -213,10 +242,11 @@ function guest(bytes, maxOutput, maxCounters, scalarInputs) {
   const panicGlobal = inst.exports.panic_code;
   const panic = panicGlobal === undefined ? 0 : panicGlobal.value;
   if (!Number.isSafeInteger(panic)) throw Error('invalid panic code');
-  return { ret, trap, panic, stdout: out.join(''), counters, profile:functionMode?'functions-v1':'legacy-i64' };
+  return { ret, trap, panic, stdout: out.join(''), counters, profile:functionMode?'functions-v1':siteMode?'sites-v1':'legacy-i64' };
 }
 const source = `import { parentPort, workerData } from 'node:worker_threads';
 const readFunctionInventory = (${readFunctionInventory.toString()});
+const readSiteInventory = (${readSiteInventory.toString()});
 const requireScalarAbi = (${requireScalarAbi.toString()});
 try { parentPort.postMessage({ok: (${guest.toString()})(workerData.bytes, workerData.maxOutput, workerData.maxCounters, workerData.scalarInputs)}); }
 catch(e) { parentPort.postMessage({error: String(e?.message || e).slice(0,200)}); }`;
