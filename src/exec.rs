@@ -184,8 +184,7 @@ fn execute_inner(map:&Map,wasm:&Path,test_id:&str,node:&str,inputs:Option<&[Stri
 pub fn run_and_record(db: &Path, map: &Map, wasm: &Path, test_id: &str, node: &str) -> Result<Value> {
     let o = execute(map, wasm, test_id, node)?;
     let mut store = Store::open(db)?;
-    let map_id = store.import_map(map)?;
-    store.import_run(&o.run)?;
+    let map_id = store.import_map_and_run(map, &o.run)?;
     let summary = Store::read_only(db)?.summary(&map_id)?;
     Ok(json!({"map_id": map_id, "run_id": o.run.run_id, "test_id": o.run.test_id, "passed": o.run.passed,
         "complete": o.run.complete, "ret": o.ret, "trap": o.trap, "stdout": o.stdout,
