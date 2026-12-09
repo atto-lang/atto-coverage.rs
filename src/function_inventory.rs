@@ -73,6 +73,16 @@ pub(crate) fn parse_site_count(mut bytes:&[u8])->Result<Option<usize>> {
     }
     Ok(found)
 }
+/// Shared metadata admission for inspection and execution. Both parsers
+/// validate their own canonical payloads; mixed profiles are never admitted.
+pub(crate) fn parse_profiles(bytes:&[u8])->Result<(Option<Vec<String>>,Option<usize>)> {
+    let functions=parse(bytes)?;
+    let sites=parse_site_count(bytes)?;
+    if functions.is_some() && sites.is_some() {
+        return Err("mixed coverage inventories".into());
+    }
+    Ok((functions,sites))
+}
 pub(crate) fn site_config(map:&Map)->bool {
     map.build.config_sha256 == format!("{:x}",Sha256::digest(SITE_CONFIG.as_bytes()))
 }
@@ -102,7 +112,8 @@ pub fn inspect(path:&Path)->Result<Value>{
     let mut bytes=Vec::new();
     std::fs::File::open(path)?.take(MAX_ARTIFACT+1).read_to_end(&mut bytes)?;
     if bytes.len() as u64>MAX_ARTIFACT{return Err("artifact exceeds 128 MiB".into());}
-    let symbols=parse(&bytes)?.ok_or("missing function inventory")?;
+    let (functions,_)=parse_profiles(&bytes)?;
+    let symbols=functions.ok_or("missing function inventory")?;
     Ok(json!({"profile":SECTION,"artifact_sha256":format!("{:x}",Sha256::digest(&bytes)),
         "scope":"artifact-scoped function ordinals; source positions and compiler provenance unverified",
         "sites":symbols.iter().enumerate().map(|(i,s)|json!({"ordinal":i,"semantic_id":id(i),"kind":"function","symbol":s})).collect::<Vec<_>>()}))
@@ -198,5 +209,39 @@ mod site_count_tests {
         let mut duplicate=section(&[1]);duplicate.extend_from_slice(&section(&[1])[8..]);
         assert!(parse_site_count(&duplicate).is_err());
         assert_eq!(parse_site_count(b"\0asm\x01\0\0\0").unwrap(),None);
+    }
+}
+
+#[cfg(test)]
+mod shared_profile_admission_tests {
+    use super::*;
+    fn append(b:&mut Vec<u8>,name:&str,payload:&[u8]){
+        let mut body=vec![name.len() as u8];
+        body.extend(name.as_bytes());
+        body.extend(payload);
+        b.extend([0,body.len() as u8]);
+        b.extend(body);
+    }
+    #[test]
+    fn profile_dispatch_is_exclusive_and_order_independent(){
+        let header=b"\0asm\x01\0\0\0";
+        let states=[0,1,2]; // absent, valid, malformed
+        for f in states { for s in states { for reverse in [false,true] {
+            let mut b=header.to_vec();
+            let mut items=vec![(SECTION,f,vec![1,1,b'f']), (SITE_SECTION,s,vec![1])];
+            if reverse {items.reverse();}
+            for (name,state,valid) in items {
+                if state==1 {append(&mut b,name,&valid);}
+                if state==2 {append(&mut b,name,&[0]);}
+            }
+            let got=parse_profiles(&b);
+            if f==2 || s==2 || (f==1 && s==1) {
+                assert!(got.is_err(),"f={f} s={s} reverse={reverse}");
+            }else{
+                let (functions,sites)=got.unwrap();
+                assert_eq!(functions.is_some(),f==1);
+                assert_eq!(sites,s.eq(&1).then_some(1));
+            }
+        }}}
     }
 }

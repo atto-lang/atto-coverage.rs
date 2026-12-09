@@ -134,9 +134,7 @@ fn execute_inner(map:&Map,wasm:&Path,test_id:&str,node:&str,inputs:Option<&[Stri
         return Err(format!("artifact mismatch: map describes {} but {} is {}", map.build.artifact_sha256, wasm.display(), got).into());
     }
     let map_id = map.id()?;
-    let inventory = crate::function_inventory::parse(&bytes)?;
-    let site_count = crate::function_inventory::parse_site_count(&bytes)?;
-    if inventory.is_some() && site_count.is_some() { return Err("mixed coverage inventories".into()); }
+    let (inventory,site_count) = crate::function_inventory::parse_profiles(&bytes)?;
     if let Some(symbols) = &inventory { crate::function_inventory::validate_map(map,symbols)?; }
     if let Some(count) = site_count { crate::function_inventory::validate_site_map(map,count)?; }
     else if crate::function_inventory::site_config(map) { return Err("missing site getter inventory".into()); }
