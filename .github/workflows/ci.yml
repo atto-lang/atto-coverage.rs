@@ -7,6 +7,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact collector head and tree
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git rev-parse HEAD HEAD^{tree}
       - name: Bounded evidence models
         run: |
           python3 formal/qualification_model.py
@@ -45,7 +56,16 @@ jobs:
           clang++ -std=c++17 -O1 -g -pthread -fsanitize=address,undefined -fno-omit-frame-pointer formal/coverage_bank_v1_test.cpp -o /tmp/atto-bank-san
           timeout 30 /tmp/atto-bank-san
       - name: Bounded runner executable cases
-        run: python3 formal/bounded_runner.py
+        run: |
+          python3 formal/bounded_runner.py
+          python3 formal/function_inventory_runner.py
+          python3 -B -O formal/function_inventory_runner.py
+          node formal/function_inventory_metadata.mjs
+          node formal/site-getter-runner.mjs
+          python3 -B formal/combined_wasm_profiles.py
+          python3 -B -O formal/combined_wasm_profiles.py
+          python3 -B formal/counter_ordinal_model.py
+          python3 -B -O formal/counter_ordinal_model.py
       - name: Execute scalar ABI and ordered input fixtures (synthetic Wasm)
         run: |
           node proofs/scalar-abi-model.mjs
@@ -70,6 +90,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact collector head and tree
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git rev-parse HEAD HEAD^{tree}
       - name: Install explicit linker and solver prerequisites
         run: sudo apt-get update && sudo apt-get install -y lld z3
       - name: Native and Wasm tools
@@ -80,3 +111,51 @@ jobs:
         run: python3 formal/probe_mutations.py
       - name: Prove bounded reference invariants with Z3
         run: python3 formal/check_smt.py
+      - name: Verify counter representation and independent profile admission
+        run: |
+          z3 -smt2 formal/combined_counter_profile.smt2 > /tmp/combined-counter-profile
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat sat | diff - /tmp/combined-counter-profile
+
+  compiler-collector-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      SOURCE_SHA: 7a85493f7ef9bf889ca7553a9ee6773de6701d4e
+      SOURCE_TREE: d7bb6dddf790278e6063306fce5acdc8a570c04b
+      GIT_TERMINAL_PROMPT: '0'
+      GIT_CONFIG_NOSYSTEM: '1'
+      GIT_CONFIG_GLOBAL: /dev/null
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact collector head and tree
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git rev-parse HEAD HEAD^{tree}
+      - name: Build exact public compiler
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/atto-public-source"
+          git init -q "$dir"
+          git -C "$dir" -c credential.helper= -c http.extraHeader= fetch --no-tags --depth=1 https://github.com/atto-lang/atto-source.rs.git "$SOURCE_SHA"
+          git -C "$dir" checkout --detach FETCH_HEAD
+          test "$(git -C "$dir" rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git -C "$dir" rev-parse 'HEAD^{tree}')" = "$SOURCE_TREE"
+          git -C "$dir" fsck --full --strict --no-reflogs
+          test "$(git -C "$dir" ls-tree -r --full-tree HEAD | wc -l)" -eq 1926
+          test -z "$(git -C "$dir" status --porcelain)"
+          (cd "$dir" && cargo build --locked --offline --bin attoc)
+          printf 'SOURCE_COMMIT=%s SOURCE_TREE=%s\n' "$SOURCE_SHA" "$SOURCE_TREE"
+      - name: Build collector and execute guest-to-SQLite-to-MCP qualification
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --locked --bin atto-coverage
+          node formal/compiler-collector-e2e.mjs "$RUNNER_TEMP/atto-public-source" "$RUNNER_TEMP/atto-public-source/target/debug/attoc" "$PWD/target/debug/atto-coverage"

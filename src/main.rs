@@ -24,10 +24,15 @@ fn run() -> Result<()> {
         return Err("atto coverage: automatic instrumented build/test workflow is not implemented yet; use atto coverage --help for evidence commands".into());
     }
     if a.len()==1 && matches!(a[0].as_str(),"--help"|"-h"|"help") {
-        println!("atto coverage\n  import-map DB MAP_JSON\n  import-run DB RUN_JSON\n  import-bound-run DB RECEIPT_JSON\n  review-bound-receipts DB POLICY_JSON\n  closed-policy MAP_JSON SUITE_JSON SUITE_SHA256\n  run-closed-contract DB MAP_JSON GUEST.wasm SUITE_JSON SUITE_SHA256 TEST_ID [NODE]\n  list-maps DB\n  summary DB MAP_ID\n  gate DB MAP_ID\n  qualify DB POLICY_JSON\n  qualify-semantic DB POLICY_JSON\n  plan-probes INVENTORY_JSON\n  verify-map INVENTORY_JSON MAP_JSON\n  aql DB QUERY\n  pr prioritize DB REQUEST_JSON\n  pr delta DB BASE_MAP HEAD_MAP BASE_TREE HEAD_TREE BASE_MANIFEST HEAD_MANIFEST\n  mcp DB\n  run DB MAP_JSON GUEST.wasm [--test-id ID] [--node PATH]\n  serve [--db PATH] [--port PORT]\n  query DB AQL\n  localize DB MAP_ID [ochiai|tarantula|dstar]\nAutomatic build/test workflow pending compiler integration.");
+        println!("atto coverage\n  function-inventory GUEST.wasm\n  import-map DB MAP_JSON\n  import-run DB RUN_JSON\n  import-bound-run DB RECEIPT_JSON\n  review-bound-receipts DB POLICY_JSON\n  closed-policy MAP_JSON SUITE_JSON SUITE_SHA256\n  run-closed-contract DB MAP_JSON GUEST.wasm SUITE_JSON SUITE_SHA256 TEST_ID [NODE]\n  list-maps DB\n  summary DB MAP_ID\n  gate DB MAP_ID\n  qualify DB POLICY_JSON\n  qualify-semantic DB POLICY_JSON\n  plan-probes INVENTORY_JSON\n  verify-map INVENTORY_JSON MAP_JSON\n  aql DB QUERY\n  pr prioritize DB REQUEST_JSON\n  pr delta DB BASE_MAP HEAD_MAP BASE_TREE HEAD_TREE BASE_MANIFEST HEAD_MANIFEST\n  mcp DB\n  run DB MAP_JSON GUEST.wasm [--test-id ID] [--node PATH]\n  serve [--db PATH] [--port PORT]\n  query DB AQL\n  localize DB MAP_ID [ochiai|tarantula|dstar]\nAutomatic build/test workflow pending compiler integration.");
         return Ok(());
     }
     let cmd=arg(&a,0)?;
+    if cmd=="function-inventory" {
+        if a.len()!=2{return Err("usage: atto coverage function-inventory GUEST.wasm".into());}
+        println!("{}",atto_coverage::function_inventory::inspect(Path::new(&a[1]))?);
+        return Ok(());
+    }
     // Compiler-facing commands do not require a database.
     match (cmd,a.len()) {
         ("closed-policy",4) => {

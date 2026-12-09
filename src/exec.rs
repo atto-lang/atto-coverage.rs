@@ -134,6 +134,10 @@ fn execute_inner(map:&Map,wasm:&Path,test_id:&str,node:&str,inputs:Option<&[Stri
         return Err(format!("artifact mismatch: map describes {} but {} is {}", map.build.artifact_sha256, wasm.display(), got).into());
     }
     let map_id = map.id()?;
+    let (inventory,site_count) = crate::function_inventory::parse_profiles(&bytes)?;
+    if let Some(symbols) = &inventory { crate::function_inventory::validate_map(map,symbols)?; }
+    if let Some(count) = site_count { crate::function_inventory::validate_site_map(map,count)?; }
+    else if crate::function_inventory::site_config(map) { return Err("missing site getter inventory".into()); }
     // The child consumes the same bytes we hashed, not a reopened filename.
     // No temporary script or guest path to replace between check and use.
     let mut cmd=Command::new(node);
@@ -145,6 +149,9 @@ fn execute_inner(map:&Map,wasm:&Path,test_id:&str,node:&str,inputs:Option<&[Stri
     let output=bounded_child(cmd,bytes,std::time::Duration::from_secs(15))?;
     let v:Value=serde_json::from_slice(&output)?;
     if v.get("unsupported").is_some(){return Err("unsupported runner import or export".into());}
+    let profile = v["profile"].as_str().ok_or("missing counter ABI profile")?;
+    let expected = if inventory.is_some() { "functions-v1" } else if site_count.is_some() { "sites-v1" } else { "legacy-i64" };
+    if profile != expected { return Err("runner counter ABI mismatch".into()); }
     let counters: Vec<u64> = v["counters"].as_array().ok_or("runner output lacks counters")?
         .iter().map(|c| c.as_u64().ok_or("non-integer counter")).collect::<std::result::Result<_, _>>()?;
     if counters.len() != map.sites.len() {
@@ -175,8 +182,7 @@ fn execute_inner(map:&Map,wasm:&Path,test_id:&str,node:&str,inputs:Option<&[Stri
 pub fn run_and_record(db: &Path, map: &Map, wasm: &Path, test_id: &str, node: &str) -> Result<Value> {
     let o = execute(map, wasm, test_id, node)?;
     let mut store = Store::open(db)?;
-    let map_id = store.import_map(map)?;
-    store.import_run(&o.run)?;
+    let map_id = store.import_map_and_run(map, &o.run)?;
     let summary = Store::read_only(db)?.summary(&map_id)?;
     Ok(json!({"map_id": map_id, "run_id": o.run.run_id, "test_id": o.run.test_id, "passed": o.run.passed,
         "complete": o.run.complete, "ret": o.ret, "trap": o.trap, "stdout": o.stdout,

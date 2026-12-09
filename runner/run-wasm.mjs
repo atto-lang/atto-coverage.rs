@@ -19,6 +19,54 @@ if (rawInputs !== undefined) {
     throw Error('invalid canonical i64 scalar inputs');
   }
 }
+function readFunctionInventory(bytes) {
+  let pos = 0;
+  function u32() {
+    let value = 0;
+    for (let i = 0; i < 5; i++) {
+      if (pos >= bytes.length) throw Error('truncated function inventory');
+      const b = bytes[pos++];
+      if (i === 4 && b > 15) throw Error('inventory uleb overflow');
+      value += (b & 127) * 2 ** (7 * i);
+      if (!(b & 128)) {
+        if (i > 0 && b === 0) throw Error('noncanonical inventory uleb');
+        return value;
+      }
+    }
+    throw Error('inventory uleb overflow');
+  }
+  const count = u32();
+  if (count < 1 || count > 4096) throw Error('invalid function inventory count');
+  // Rust's str::from_utf8 retains an initial BOM and rejects invalid UTF-8.
+  const decoder = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true});
+  for (let i = 0; i < count; i++) {
+    const length = u32();
+    if (length < 1 || length > 512 || length > bytes.length - pos)
+      throw Error('invalid function inventory symbol length');
+    const symbol = decoder.decode(bytes.subarray(pos, pos + length));
+    if (/[\u0000-\u001f\u007f-\u009f]/u.test(symbol))
+      throw Error('invalid function inventory symbol');
+    pos += length;
+  }
+  if (pos !== bytes.length) throw Error('trailing function inventory bytes');
+  return count;
+}
+// The full-site ABI carries only a canonical dense counter count, not site IDs.
+function readSiteInventory(bytes, maxCounters) {
+  let count = 0;
+  for (let i = 0; i < 5; i++) {
+    if (i >= bytes.length) throw Error('truncated site inventory');
+    const b = bytes[i];
+    if (i === 4 && b > 15) throw Error('site inventory uleb overflow');
+    count += (b & 127) * 2 ** (7 * i);
+    if (!(b & 128)) {
+      if ((i > 0 && b === 0) || bytes.length !== i + 1 ||
+          count < 1 || count > maxCounters) throw Error('invalid site inventory');
+      return count;
+    }
+  }
+  throw Error('site inventory uleb overflow');
+}
 // Narrow classic-Wasm signature admission. Call only after engine validation.
 // This checks the exported, defined main type, not merely JS argument coercion.
 function requireScalarAbi(bytes, arity) {
@@ -88,6 +136,14 @@ function requireScalarAbi(bytes, arity) {
 function guest(bytes, maxOutput, maxCounters, scalarInputs) {
   const mod = new WebAssembly.Module(bytes);
   if (scalarInputs !== null) requireScalarAbi(bytes, scalarInputs.length);
+  const metadata = WebAssembly.Module.customSections(mod, 'atto.coverage.functions.v1');
+  if (metadata.length > 1) throw Error('duplicate function inventory');
+  const functionMode = metadata.length === 1;
+  const siteMetadata = WebAssembly.Module.customSections(mod, 'atto.coverage.sites.v1');
+  if (siteMetadata.length > 1 || (functionMode && siteMetadata.length)) throw Error('mixed or duplicate coverage inventory');
+  const siteMode = siteMetadata.length === 1;
+  const inventoryCount = functionMode ? readFunctionInventory(new Uint8Array(metadata[0])) :
+    siteMode ? readSiteInventory(new Uint8Array(siteMetadata[0]), maxCounters) : 0;
   let mem, outputBytes = 0, outputExceeded = false;
   const out = [];
   function append(s) {
@@ -129,6 +185,28 @@ function guest(bytes, maxOutput, maxCounters, scalarInputs) {
   if (typeof inst.exports.main !== 'function') throw Error('missing main');
   if (scalarInputs !== null && inst.exports.main.length !== scalarInputs.length)
     throw Error('scalar argument arity mismatch');
+  const names = Object.keys(inst.exports).filter(n => n.startsWith('__atto_cov_'));
+  if (names.length > maxCounters || (functionMode && (names.length === 0 || names.length > 4096)))
+    throw Error('counter budget exceeded');
+  // Importing an exported Wasm function into this exact () -> i32 signature
+  // validates its Wasm type; JS Number alone cannot distinguish floats.
+  const signature = (functionMode || siteMode) ? new WebAssembly.Module(Uint8Array.from([
+    0,97,115,109,1,0,0,0, 1,5,1,96,0,1,siteMode?126:127, 2,7,1,1,109,1,102,0,0
+  ])) : null;
+  const getters = [];
+  if (functionMode || siteMode) {
+    if (inventoryCount !== names.length) throw Error('getter counter count mismatch');
+    const prefix = siteMode ? '__atto_cov_site_' : '__atto_cov_fn_';
+    for (let i=0;i<names.length;i++) {
+      const getter=inst.exports[prefix+i];
+      if(typeof getter!=='function')throw Error('invalid or sparse coverage getter');
+      new WebAssembly.Instance(signature,{m:{f:getter}});
+      if(getter()!==(siteMode?0n:0))throw Error('nonzero initial coverage counter');
+      getters.push(getter);
+    }
+  } else if (names.some(n=>n.startsWith('__atto_cov_site_') || n.startsWith('__atto_cov_fn_'))) {
+    throw Error('getter export without inventory');
+  }
   let ret = null, trap = null, result;
   try { result = scalarInputs === null ? inst.exports.main() : inst.exports.main(...scalarInputs.map(v => BigInt(v))); }
   catch (e) { trap = String(e && e.message || e).slice(0, 200); }
@@ -138,10 +216,20 @@ function guest(bytes, maxOutput, maxCounters, scalarInputs) {
     ret = String(result);
   }
   if (outputExceeded) throw Error('guest output budget exceeded');
-  const names = Object.keys(inst.exports).filter(n => n.startsWith('__atto_cov_'));
-  if (names.length > maxCounters) throw Error('counter budget exceeded');
   const counters = [];
   for (let i = 0; i < names.length; i++) {
+    if (functionMode) {
+      const v=getters[i]();
+      if(!Number.isInteger(v)||v < -2147483648 || v > 2147483647)throw Error('invalid i32 function counter');
+      counters.push(v>>>0);
+      continue;
+    }
+    if (siteMode) {
+      const v = getters[i]();
+      if (typeof v !== 'bigint' || v < 0n || v > 4294967295n) throw Error('invalid i64 site counter');
+      counters.push(Number(v));
+      continue;
+    }
     const g = inst.exports[`__atto_cov_${i}`];
     // Current canonical compiler exports i64 globals. Reject Number-valued
     // globals: i32 and integral f32/f64 cannot be distinguished by JS value.
@@ -154,9 +242,11 @@ function guest(bytes, maxOutput, maxCounters, scalarInputs) {
   const panicGlobal = inst.exports.panic_code;
   const panic = panicGlobal === undefined ? 0 : panicGlobal.value;
   if (!Number.isSafeInteger(panic)) throw Error('invalid panic code');
-  return { ret, trap, panic, stdout: out.join(''), counters };
+  return { ret, trap, panic, stdout: out.join(''), counters, profile:functionMode?'functions-v1':siteMode?'sites-v1':'legacy-i64' };
 }
 const source = `import { parentPort, workerData } from 'node:worker_threads';
+const readFunctionInventory = (${readFunctionInventory.toString()});
+const readSiteInventory = (${readSiteInventory.toString()});
 const requireScalarAbi = (${requireScalarAbi.toString()});
 try { parentPort.postMessage({ok: (${guest.toString()})(workerData.bytes, workerData.maxOutput, workerData.maxCounters, workerData.scalarInputs)}); }
 catch(e) { parentPort.postMessage({error: String(e?.message || e).slice(0,200)}); }`;

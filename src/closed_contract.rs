@@ -106,8 +106,7 @@ pub fn run(db:&Path,map:&Map,wasm:&Path,suite:&Path,pinned:&str,test_id:&str,nod
     let receipt=BoundRun{run:o.run,binding:Binding{test_sha256:test.test_sha256.clone(),
         inventory_sha256:p.inventory_sha256.clone(),artifact_sha256:p.artifact_sha256.clone()}};
     let mut store=Store::open(db)?;
-    store.import_map(map)?;
-    store.import_bound_run(&receipt)?;
+    store.import_map_and_bound_run(map, &receipt)?;
     Ok(json!({"schema":if t.inputs_i64.is_some(){"atto-scalar-artifact-contract-run-v2"}else{"atto-closed-artifact-contract-run-v1"},"receipt":receipt,
         "supplied_i64_inputs":t.inputs_i64,
         "suite_sha256":pinned,"contract_passed":pass,"observed_return":o.ret,"observed_stdout":o.stdout,
