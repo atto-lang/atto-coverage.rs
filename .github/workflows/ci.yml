@@ -67,3 +67,16 @@ jobs:
         run: python3 formal/probe_mutations.py
       - name: Prove bounded reference invariants with Z3
         run: python3 formal/check_smt.py
+      - name: Prove full-width quiescent bank word invariants
+        run: |
+          python3 - <<'PY'
+          import subprocess
+          out = subprocess.check_output(['z3', '-smt2', 'formal/quiescent_word.smt2'],
+                                        text=True, timeout=30)
+          assert out.split() == ['unsat'] * 8 + ['sat'] * 4, out
+          print('8 invariant violations UNSAT; 4 negative controls SAT')
+          PY
+      - name: Prove full-width quiescent bank transition composition
+        run: |
+          z3 -smt2 formal/quiescent_composition.smt2 > /tmp/quiescent-composition-results
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat | diff - /tmp/quiescent-composition-results
