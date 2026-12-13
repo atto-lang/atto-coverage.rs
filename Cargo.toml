@@ -17,3 +17,11 @@ sha2 = "0.10"
 
 [dev-dependencies]
 atto-coverage-runtime = { path = "runtime" }
+
+[[bin]]
+name = "atto-coverage"
+path = "cli/src/main.rs"
+
+[[bin]]
+name = "atto-coverage-pr"
+path = "cli/src/bin/atto-coverage-pr.rs"

@@ -195,3 +195,7 @@ The Node 22 runner isolates guest compilation/start/main in a worker with a 10-s
 
 ### Host subprocess watchdog
 The Rust host applies a separate 15-second deadline to the trusted Node child, concurrently transfers the exact artifact and drains bounded stdout/stderr (18 MiB plus newline / 64 KiB), and terminates the direct child on error. This is not an OS process-tree or Wasm linear-memory sandbox. The finite admission model is separate from executable Rust qualification.
+
+## CLI crate layout
+
+The canonical source is `cli/src/main.rs`; `cli/src/bin/atto-coverage-pr.rs` preserves the preview alias. The root targets still build both binaries and run existing integration tests. The standalone CLI workspace depends on the root library; local web and AQL modules retain their existing source locations and assets, and the independent web workspace, instrumentation runtime, and runner are unchanged. Build with `cargo build --manifest-path cli/Cargo.toml`. Both workspace build paths require qualification. The root project did not have a resolved lockfile at the baseline, so this layout change does not claim reproducible release resolution. The MCP manifest is draft metadata only; `mcp` still requires an explicit database path.

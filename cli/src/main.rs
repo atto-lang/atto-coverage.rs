@@ -1,6 +1,9 @@
 #![forbid(unsafe_code)]
+#[path = "../../src/local_aql.rs"]
 mod local_aql;
+#[path = "../../src/local_web.rs"]
 mod local_web;
+#[path = "../../src/web_queries.rs"]
 mod web_queries;
 use atto_coverage::{Map, Run, Store, Result, aql, service};
 use atto_coverage::qualification::QualificationPolicy;
