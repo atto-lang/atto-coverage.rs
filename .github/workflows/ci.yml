@@ -49,6 +49,14 @@ jobs:
         run: |
           cargo build --workspace --release
           python3 tools/test_web_db.py coverage target/release/atto-coverage
+      - name: Standalone CLI and root command compatibility
+        run: |
+          cargo test --manifest-path cli/Cargo.toml
+          cargo build --manifest-path cli/Cargo.toml --release
+          target/release/atto-coverage --help > /tmp/coverage-root-help
+          cli/target/release/atto-coverage --help > /tmp/coverage-cli-help
+          cmp /tmp/coverage-root-help /tmp/coverage-cli-help
+          python3 tools/test_web_db.py coverage cli/target/release/atto-coverage
       - name: Counter runtime check
         run: cargo check -p atto-coverage-runtime --release
 
