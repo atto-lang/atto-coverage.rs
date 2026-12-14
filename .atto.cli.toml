@@ -4,7 +4,7 @@ schema_version = "1"
 name = "atto-coverage"
 version = "0.1.0"
 kind = "cli"
-description = "AttoLang coverage evidence and analysis"
+description = "AttoCoverage: coverage maps, gates, qualification and PR prioritization for AttoLang"
 license = "UNLICENSED"
 
 [package.repository]
