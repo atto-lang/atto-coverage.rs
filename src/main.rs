@@ -24,12 +24,18 @@ fn run() -> Result<()> {
         return Err("atto coverage: automatic instrumented build/test workflow is not implemented yet; use atto coverage --help for evidence commands".into());
     }
     if a.len()==1 && matches!(a[0].as_str(),"--help"|"-h"|"help") {
-        println!("atto coverage\n  import-map DB MAP_JSON\n  import-run DB RUN_JSON\n  import-bound-run DB RECEIPT_JSON\n  review-bound-receipts DB POLICY_JSON\n  list-maps DB\n  summary DB MAP_ID\n  gate DB MAP_ID\n  qualify DB POLICY_JSON\n  qualify-semantic DB POLICY_JSON\n  plan-probes INVENTORY_JSON\n  verify-map INVENTORY_JSON MAP_JSON\n  aql DB QUERY\n  pr prioritize DB REQUEST_JSON\n  pr delta DB BASE_MAP HEAD_MAP BASE_TREE HEAD_TREE BASE_MANIFEST HEAD_MANIFEST\n  mcp DB\n  run DB MAP_JSON GUEST.wasm [--test-id ID] [--node PATH]\n  serve [--db PATH] [--port PORT]\n  query DB AQL\n  localize DB MAP_ID [ochiai|tarantula|dstar]\nAutomatic build/test workflow pending compiler integration.");
+        println!("atto coverage\n  import-map DB MAP_JSON\n  import-run DB RUN_JSON\n  import-bound-run DB RECEIPT_JSON\n  review-bound-receipts DB POLICY_JSON\n  closed-policy MAP_JSON SUITE_JSON SUITE_SHA256\n  run-closed-contract DB MAP_JSON GUEST.wasm SUITE_JSON SUITE_SHA256 TEST_ID [NODE]\n  list-maps DB\n  summary DB MAP_ID\n  gate DB MAP_ID\n  qualify DB POLICY_JSON\n  qualify-semantic DB POLICY_JSON\n  plan-probes INVENTORY_JSON\n  verify-map INVENTORY_JSON MAP_JSON\n  aql DB QUERY\n  pr prioritize DB REQUEST_JSON\n  pr delta DB BASE_MAP HEAD_MAP BASE_TREE HEAD_TREE BASE_MANIFEST HEAD_MANIFEST\n  mcp DB\n  run DB MAP_JSON GUEST.wasm [--test-id ID] [--node PATH]\n  serve [--db PATH] [--port PORT]\n  query DB AQL\n  localize DB MAP_ID [ochiai|tarantula|dstar]\nAutomatic build/test workflow pending compiler integration.");
         return Ok(());
     }
     let cmd=arg(&a,0)?;
     // Compiler-facing commands do not require a database.
     match (cmd,a.len()) {
+        ("closed-policy",4) => {
+            let map=load::<Map>(&a[1])?;
+            println!("{}",serde_json::to_string(&atto_coverage::closed_contract::policy(&map,Path::new(&a[2]),&a[3])?)?);
+            return Ok(());
+        }
+        ("closed-policy",_) => return Err("usage: closed-policy MAP_JSON SUITE_JSON SUITE_SHA256".into()),
         ("plan-probes",2) => {
             println!("{}", serde_json::to_string(&load::<Inventory>(arg(&a,1)?)?.plan()?)?);
             return Ok(());
@@ -83,6 +89,13 @@ fn run() -> Result<()> {
             let v=Store::read_only(db)?.review_bound_receipts(&p)?;
             println!("{v}");
             if v["declared_inventory_match"]!=true {return Err("bound receipt inventory mismatch".into());}
+        },
+        ("run-closed-contract",7) | ("run-closed-contract",8) => {
+            let map=load::<Map>(&a[2])?;
+            let node=a.get(7).map(String::as_str).unwrap_or("node");
+            let r=atto_coverage::closed_contract::run(db,&map,Path::new(&a[3]),Path::new(&a[4]),&a[5],&a[6],node)?;
+            println!("{r}");
+            if r["contract_passed"]!=true{return Err("closed execution contract failed".into());}
         },
         ("list-maps",2) => println!("{}", json!(Store::read_only(db)?.list_maps("",100)?)),
         ("summary",3) => println!("{}", Store::read_only(db)?.summary(arg(&a,2)?)?),
