@@ -11,6 +11,8 @@ jobs:
         run: |
           python3 formal/qualification_model.py
           node proofs/combined-qualification-model.mjs
+          python3 -B proofs/normalized-site-model.py
+          python3 -B -O proofs/normalized-site-model.py
           node proofs/trusted-input-receipt-model.mjs
           python3 proofs/portable_ids.py
           python3 -O proofs/portable_ids.py
@@ -76,3 +78,9 @@ jobs:
         run: python3 formal/probe_mutations.py
       - name: Prove bounded reference invariants with Z3
         run: python3 formal/check_smt.py
+      - name: Verify combined policy inventory invariants
+        run: |
+          z3 -smt2 proofs/combined_inventory.smt2 > /tmp/combined-inventory
+          printf '%s\n' unsat unsat unsat sat sat sat | diff - /tmp/combined-inventory
+          z3 -smt2 proofs/normalized_site_inventory.smt2 > /tmp/normalized-site-inventory
+          printf '%s\n' unsat unsat unsat unsat sat sat sat sat | diff - /tmp/normalized-site-inventory

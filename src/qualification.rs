@@ -66,8 +66,15 @@ impl Store {
     /// per expected test is required. Retrying requires a fresh evidence DB,
     /// rather than hiding an earlier failure behind a later success.
     pub fn qualify(&self, policy: &QualificationPolicy) -> Result<Value> {
+        self.with_query_budget(|| {
+            let tx = self.conn.unchecked_transaction()?;
+            let report = self.qualify_in(&tx, policy)?;
+            tx.commit()?;
+            Ok(report)
+        })
+    }
+    pub(crate) fn qualify_in(&self, tx: &rusqlite::Transaction<'_>, policy: &QualificationPolicy) -> Result<Value> {
         policy.validate()?;
-        let tx = self.conn.unchecked_transaction()?;
         let declared: i64 = tx.query_row(
             "SELECT site_count FROM cov_maps WHERE map_id=?1",
             [&policy.map_id], |r| r.get(0),
@@ -134,7 +141,6 @@ impl Store {
             "missing_required_kinds": absent,
             "scope": "declared sites and externally supplied test inventory; authenticity, completeness and correctness not established"
         });
-        tx.commit()?;
         Ok(report)
     }
 }
