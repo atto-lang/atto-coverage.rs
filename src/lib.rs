@@ -2,8 +2,10 @@
 
 pub mod qualification;
 pub mod inventory;
+pub mod feature_observation;
 pub mod exec;
 pub mod pr;
+pub mod localize;
 
 use rusqlite::{params, Connection, OptionalExtension, OpenFlags};
 use serde::{Deserialize, Serialize};
