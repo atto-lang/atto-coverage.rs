@@ -68,3 +68,42 @@ fn unsuccessful_runner_never_supplies_eligible_evidence(){
     let e=exec::execute(&map("pay.map.json"),&fx("pay.wasm"),"t","no-such-atto-node-executable").err().unwrap();
     assert!(!e.to_string().is_empty());
 }
+
+#[test]
+fn source_pilot_rejects_invalid_unit_before_compilation() {
+    let d = db("source-pilot-invalid-unit");
+    for unit in ["", "/a.atto", "../a.atto", "a//b.atto", "a\\b.atto", "a.txt"] {
+        let e = exec::compile_and_record(&d, Path::new("missing.atto"), unit, "test",
+            Path::new("missing-compiler"), "node").err().unwrap().to_string();
+        assert!(e.contains("canonical relative"), "{unit}: {e}");
+        assert!(!d.exists());
+    }
+}
+
+#[test]
+fn source_pilot_rejects_missing_compiler_without_evidence() {
+    let d = db("source-pilot-missing-compiler");
+    assert!(exec::compile_and_record(&d, Path::new("missing.atto"), "a.atto", "test",
+        Path::new("missing-compiler-atto-coverage"), "node").is_err());
+    assert!(!d.exists());
+}
+
+#[test]
+#[ignore = "requires explicit candidate attoc and Node; run with --ignored"]
+fn source_pilot_compiles_and_executes_real_guest() {
+    let compiler = std::env::var_os("ATTO_COVERAGE_TEST_COMPILER")
+        .expect("set ATTO_COVERAGE_TEST_COMPILER to the actual #897 compiler");
+    let d = db("source-pilot-real-compiler");
+    let input = d.with_extension("atto");
+    std::fs::write(&input, "fnc main(): int { return 42; }\n").unwrap();
+    let result = exec::compile_and_record(&d, &input, "src/main.atto", "real-compiler",
+        Path::new(&compiler), "node");
+    let _ = std::fs::remove_file(&input);
+    let r = result.unwrap();
+    assert_eq!(r["ret"], "42");
+    assert_eq!(r["passed"], true);
+    assert_eq!(r["complete"], true);
+    assert_eq!(r["summary"]["g8_certified"], false);
+    assert!(r["sites_hit"].as_u64().unwrap() > 0);
+    let _ = std::fs::remove_file(&d);
+}

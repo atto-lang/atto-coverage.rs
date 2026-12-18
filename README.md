@@ -84,6 +84,22 @@ atto-coverage qualify-semantic "$DB" policy.json
 atto-coverage mcp "$DB"
 ```
 
+For an explicit single-source Rust/Wasm compile-and-run pilot (requires the compiler from #897 and Node.js):
+
+```sh
+atto coverage run-source "$DB" src/main.atto --compiler /path/to/attoc --unit src/main.atto --test-id main
+```
+
+The extension snapshots the source bytes, requests the full-mode candidate map in a fresh temporary directory, checks source/compiler/target/unit identities, and uses the existing exact-artifact bounded runner. Compilation and identity failures produce no run. A recorded failed or incomplete guest returns nonzero. This is not automatic project discovery, a package build, independent lowered-inventory verification, compiler attestation, semantic assertions, or G8 certification. The compiler and local execution environment must be trusted; no arbitrary compiler flags are forwarded.
+
+To qualify this pilot against a real candidate compiler rather than a prebuilt fixture, explicitly execute the opt-in integration test:
+
+```sh
+ATTO_COVERAGE_TEST_COMPILER=/absolute/path/to/attoc cargo test --test run source_pilot_compiles_and_executes_real_guest -- --ignored
+```
+
+A default test run that ignores this test does not qualify the source workflow. The reference SMT obligations in `formal/coverage_source_pilot.smt2` cover the full-width arithmetic and abstract admission logic, not refinement of Rust or emitted Wasm.
+
 For a supported prebuilt Wasm guest (requires Node.js):
 
 ```sh
