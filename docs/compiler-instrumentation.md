@@ -90,7 +90,7 @@ reference experiment, not a theorem about arbitrary Atto programs.
 Each atto-source.* backend must independently compile the corresponding
 real guest, derive its own typed-IR inventory and lowered map, compare exact
 outcomes and counters, and verify stripped builds. LLVM and Wasm reference
-lanes are not atto-source.llvm or atto-source.wasm implementation evidence.
+lanes are not atto-source.llvm or atto-runtime.wasm implementation evidence.
 Forge, Java, .NET, Rust, Cranelift, JS and HDL remain unqualified, as do
 real compiler instrumentation in LLVM and Wasm.
 
