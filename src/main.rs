@@ -91,10 +91,10 @@ fn run() -> Result<()> {
             if v["declared_inventory_match"]!=true {return Err("bound receipt inventory mismatch".into());}
         },
         ("qualify-bound-semantic",3) => {
-            let p=load::<atto_coverage::qualification::BoundSemanticPolicy>(arg(&a,2)?)?;
+            let p=load::<atto_coverage::bound_receipts::CombinedPolicy>(arg(&a,2)?)?;
             let v=Store::read_only(db)?.qualify_bound_semantic(&p)?;
             println!("{v}");
-            if v["declared_bound_semantic_gate"]!=true {return Err("bound semantic qualification failed".into());}
+            if v["declared_combined_gate"]!=true {return Err("combined declared qualification failed".into());}
         },
         ("run-closed-contract",7) | ("run-closed-contract",8) => {
             let map=load::<Map>(&a[2])?;
