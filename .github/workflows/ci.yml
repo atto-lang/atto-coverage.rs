@@ -18,6 +18,7 @@ jobs:
           python3 -O proofs/portable_ids.py
           python3 proofs/bound-receipt-model.py
           python3 -O proofs/bound-receipt-model.py
+          python3 proofs/bound-semantic-snapshot.py
           python3 proofs/bound_receipt_crash.py
           python3 -B -O proofs/bound_receipt_crash.py
           python3 proofs/bound_test_set.py
