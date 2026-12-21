@@ -24,12 +24,18 @@ fn run() -> Result<()> {
         return Err("atto coverage: automatic instrumented build/test workflow is not implemented yet; use atto coverage --help for evidence commands".into());
     }
     if a.len()==1 && matches!(a[0].as_str(),"--help"|"-h"|"help") {
-        println!("atto coverage\n  import-map DB MAP_JSON\n  import-run DB RUN_JSON\n  list-maps DB\n  summary DB MAP_ID\n  gate DB MAP_ID\n  qualify DB POLICY_JSON\n  qualify-semantic DB POLICY_JSON\n  plan-probes INVENTORY_JSON\n  verify-map INVENTORY_JSON MAP_JSON\n  aql DB QUERY\n  pr prioritize DB REQUEST_JSON\n  pr delta DB BASE_MAP HEAD_MAP BASE_TREE HEAD_TREE BASE_MANIFEST HEAD_MANIFEST\n  mcp DB\n  run DB MAP_JSON GUEST.wasm [--test-id ID] [--node PATH]\n  run-source DB SOURCE --compiler PATH --unit LOGICAL.atto --test-id ID\n  serve [--db PATH] [--port PORT]\n  query DB AQL\n  localize DB MAP_ID [ochiai|tarantula|dstar]\nAutomatic build/test workflow pending compiler integration.");
+        println!("atto coverage\n  import-map DB MAP_JSON\n  import-run DB RUN_JSON\n  list-maps DB\n  summary DB MAP_ID\n  gate DB MAP_ID\n  qualify DB POLICY_JSON\n  qualify-semantic DB POLICY_JSON\n  plan-probes INVENTORY_JSON\n  verify-map INVENTORY_JSON MAP_JSON\n  aql DB QUERY\n  pr prioritize DB REQUEST_JSON\n  pr delta DB BASE_MAP HEAD_MAP BASE_TREE HEAD_TREE BASE_MANIFEST HEAD_MANIFEST\n  mcp DB\n  run DB MAP_JSON GUEST.wasm [--test-id ID] [--node PATH]\n  run-source DB SOURCE --compiler PATH --unit LOGICAL.atto --test-id ID\n  serve [--db PATH] [--port PORT]\n  studio\n  query DB AQL\n  localize DB MAP_ID [ochiai|tarantula|dstar]\nAutomatic build/test workflow pending compiler integration.");
         return Ok(());
     }
     let cmd=arg(&a,0)?;
     // Compiler-facing commands do not require a database.
     match (cmd,a.len()) {
+        ("studio",1) => {
+            // Native tool descriptor for Atto Studio (protocol 1.0).
+            // Permissions are requests, never grants.
+            println!(r#"{{"id":"atto.coverage","version":"0.1.0","protocol_version":"1.0","kind":"native_tool","capabilities":["coverage_gate","fault_localization","mcp","web_ui"],"commands":[{{"id":"coverage.serve","title":"Serve coverage web UI"}},{{"id":"coverage.mcp","title":"Coverage MCP server"}}],"permissions":[{{"kind":"fs_read","path_glob":"**/*.json"}},{{"kind":"ui_notify"}}],"limits":{{"max_input_bytes":134217728,"max_query_rows":10000}}}}"#);
+            return Ok(());
+        }
         ("plan-probes",2) => {
             println!("{}", serde_json::to_string(&load::<Inventory>(arg(&a,1)?)?.plan()?)?);
             return Ok(());
