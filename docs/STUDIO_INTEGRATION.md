@@ -24,7 +24,11 @@ Permissions are requests, never grants — the host applies its own policy.
 
 - `atto coverage serve [--db PATH] [--port PORT]` — loopback web UI
   (`src/local_web.rs`, `web/`), bearer-token API, bounded query budget.
-- `atto coverage mcp DB` — MCP server for agents.
+- `atto coverage mcp DB` — stdio JSON-RPC MCP server for Atto Studio hosts
+  (via `atto-studio-mcp`): negotiates `2025-06-18` / `2024-11-05`,
+  1 MiB line bound, initialize → `notifications/initialized` state machine.
+  `tools/list` output is conformance-tested against the `atto-studio-mcp`
+  bounds (names, descriptions, schema size/depth/node counts).
 - `atto coverage studio` — descriptor above.
 
 ## Hardening notes

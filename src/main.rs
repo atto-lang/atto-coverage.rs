@@ -165,9 +165,16 @@ fn dispatch(store: &Store, v: Value, state: &mut u8) -> Option<Value> {
     }
     let result=match method {
         "initialize" if *state==0 => {
-            if !v["params"]["protocolVersion"].is_string() { return Some(error(id,-32602,"protocolVersion required")); }
+            // Negotiate the versions atto-studio-mcp supports; echo the
+            // client's choice when supported, else fall back to 2025-06-18.
+            let requested=v["params"]["protocolVersion"].as_str();
+            let version=match requested {
+                Some("2025-06-18") | Some("2024-11-05") => requested.unwrap(),
+                Some(_) => "2025-06-18",
+                None => return Some(error(id,-32602,"protocolVersion required")),
+            };
             *state=1;
-            json!({"protocolVersion":"2025-03-26","capabilities":{"tools":{}},"serverInfo":{"name":"atto-coverage","version":"0.1.0"}})
+            json!({"protocolVersion":version,"capabilities":{"tools":{}},"serverInfo":{"name":"atto-coverage","version":"0.1.0"}})
         }
         "ping" => json!({}),
         "tools/list" if *state==2 => json!({"tools":tools()}),
@@ -202,4 +209,60 @@ fn serve(store: &Store) -> Result<()> {
 }
 fn main() {
     if let Err(e)=run() { eprintln!("{e}"); std::process::exit(1); }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn json_depth(v: &Value) -> usize {
+        match v {
+            Value::Array(a) => a.iter().map(json_depth).max().unwrap_or(0) + 1,
+            Value::Object(o) => o.values().map(json_depth).max().unwrap_or(0) + 1,
+            _ => 0,
+        }
+    }
+    fn json_nodes(v: &Value) -> usize {
+        1 + match v {
+            Value::Array(a) => a.iter().map(json_nodes).sum(),
+            Value::Object(o) => o.values().map(json_nodes).sum(),
+            _ => 0,
+        }
+    }
+
+    #[test]
+    fn tools_list_within_atto_studio_mcp_bounds() {
+        // Bounds from atto-studio-mcp: <=256 tools, names <=64 bytes and
+        // [A-Za-z0-9_.:-], descriptions <=8 KiB, schemas <=64 KiB,
+        // JSON depth <=16, <=4096 nodes.
+        let tools = tools();
+        assert!(tools.as_array().unwrap().len() <= 256);
+        for t in tools.as_array().unwrap() {
+            let name = t["name"].as_str().unwrap();
+            assert!(name.len() <= 64 && !name.is_empty());
+            assert!(name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'-')), "{name}");
+            assert!(t["description"].as_str().unwrap().len() <= 8192);
+            let schema = t["inputSchema"].to_string();
+            assert!(schema.len() <= 65536, "{name}");
+            assert!(json_depth(&t["inputSchema"]) <= 16, "{name}");
+            assert!(json_nodes(&t["inputSchema"]) <= 4096, "{name}");
+        }
+    }
+
+    #[test]
+    fn initialize_negotiates_atto_studio_mcp_versions() {
+        let dir = std::env::temp_dir().join(format!("atto-coverage-mcp-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&PathBuf::from(&dir).join("test.sqlite")).unwrap();
+        let mut state = 0u8;
+        let r = dispatch(&store, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}), &mut state).unwrap();
+        assert_eq!(r["result"]["protocolVersion"], "2024-11-05");
+        assert_eq!(state, 1);
+        let mut state = 0u8;
+        let r = dispatch(&store, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}), &mut state).unwrap();
+        assert_eq!(r["result"]["protocolVersion"], "2025-06-18");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
