@@ -23,6 +23,7 @@ jobs:
           python3 -B -O proofs/bound_receipt_crash.py
           python3 proofs/bound_test_set.py
           python3 -O proofs/bound_test_set.py
+          python3 formal/clean_cohort_model.py
           python3 formal/host_watchdog_model.py
           python3 formal/assertions_model.py
           node formal/wasm_probe_model.js
@@ -39,6 +40,7 @@ jobs:
           python3 formal/counter_quiescence_model.py
           python3 formal/quiescent_bank_model.py
           node formal/quiescent_packed_refinement.mjs
+          node formal/quiescent_release_sequence.mjs
       - name: Native quiescent-bank reference (not guest)
         run: |
           for cxx in g++ clang++; do
@@ -85,3 +87,16 @@ jobs:
           printf '%s\n' unsat unsat unsat sat sat sat | diff - /tmp/combined-inventory
           z3 -smt2 proofs/normalized_site_inventory.smt2 > /tmp/normalized-site-inventory
           printf '%s\n' unsat unsat unsat unsat sat sat sat sat | diff - /tmp/normalized-site-inventory
+      - name: Prove full-width quiescent bank word invariants
+        run: |
+          python3 - <<'PY'
+          import subprocess
+          out = subprocess.check_output(['z3', '-smt2', 'formal/quiescent_word.smt2'],
+                                        text=True, timeout=30)
+          assert out.split() == ['unsat'] * 8 + ['sat'] * 4, out
+          print('8 invariant violations UNSAT; 4 negative controls SAT')
+          PY
+      - name: Prove full-width quiescent bank transition composition
+        run: |
+          z3 -smt2 formal/quiescent_composition.smt2 > /tmp/quiescent-composition-results
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat | diff - /tmp/quiescent-composition-results
