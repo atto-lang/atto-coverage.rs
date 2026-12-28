@@ -14,6 +14,7 @@ pub fn call(store: &Store, p: &Value) -> Result<Value> {
         "coverage_summary" => &["map_id"],
         "find_uncovered_sites" => &["map_id","after","limit"],
         "find_tests_covering" => &["map_id","semantic_id","after","limit"],
+        "fault_localization" => &["map_id","formula","limit"],
         _ => return Err("unknown tool".into()),
     };
     if a.keys().any(|k| !allowed.contains(&k.as_str())) { return Err("unknown argument".into()); }
@@ -29,6 +30,7 @@ pub fn call(store: &Store, p: &Value) -> Result<Value> {
     let map=a.get("map_id").and_then(Value::as_str).ok_or("missing map_id")?;
     match name {
         "coverage_summary" => store.summary(map),
+        "fault_localization" => store.fault_localization(map, crate::localize::Formula::parse(a.get("formula").and_then(Value::as_str).unwrap_or("ochiai"))?, limit),
         "find_uncovered_sites" => Ok(json!(store.uncovered(map,match a.get("after") {
             None=>-1, Some(v)=>v.as_i64().ok_or("invalid after")?,
         },limit)?)),

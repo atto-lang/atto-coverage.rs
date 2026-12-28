@@ -16,7 +16,11 @@ def vec(xs):return u(len(xs))+b''.join(xs)
 def wasm(counters=(),body=b'\x41\x2a',imp=None,main=True,start=False,panic=0,memory=False,locals_=b'\x00'):
  types=[b'\x60\x00\x01\x7f']; imports=[]
  if imp:
-  mod,fn,arg=imp; types.append(b'\x60'+(b'\x01\x7e' if arg else b'\x00')+b'\x00');imports=[name(mod)+name(fn)+b'\x00\x01']
+  mod,fn,arg=imp
+  # arg=False: no params; True: one i64 (legacy packed ABI); 'str': the
+  # compiler's print_str(i32 offset, i32 len) ABI.
+  ps=b'\x02\x7f\x7f' if arg=='str' else (b'\x01\x7e' if arg is True else b'\x00')
+  types.append(b'\x60'+ps+b'\x00');imports=[name(mod)+name(fn)+b'\x00\x01']
  glob=[];exports=[]
  if memory:exports.append(name('memory')+b'\x02\x00')
  for i,(key,typ,val) in enumerate(counters):
@@ -33,15 +37,14 @@ cases=[]
 for v in [0,1,2**31-1,2**31,2**32-2,2**32-1]:cases.append((f'counter-{v}',wasm([C(v)]),0,lambda r,v=v:r['counters']==[v]))
 for v in [-1,2**32]:cases.append((f'range-{v}',wasm([C(v)]),4,None))
 for typ in [0x7f,0x7d,0x7c]:cases.append((f'wrong-type-{typ}',wasm([C(1,typ=typ)]),4,None))
-cases += [('sparse',wasm([C(1,key='__atto_cov_1')]),4,None),('unknown-import',wasm(imp=('atto','toString',False)),4,None),('missing-main',wasm(main=False),4,None),('trap',wasm([C(1)],body=b'\x00'),0,lambda r:r['trap'] is not None),('panic',wasm(panic=3),0,lambda r:r['panic']==3),('large-string',wasm(body=b'\x42'+s(1048577)+b'\x10\x00\x41\x00',imp=('atto','print_str',True)),4,None),('loop-main',wasm(body=b'\x03\x40\x0c\x00\x0b\x41\x00'),124,None),('loop-start',wasm(start=True),124,None)]
+cases += [('sparse',wasm([C(1,key='__atto_cov_1')]),4,None),('unknown-import',wasm(imp=('atto','toString',False)),4,None),('missing-main',wasm(main=False),4,None),('trap',wasm([C(1)],body=b'\x00'),0,lambda r:r['trap'] is not None),('panic',wasm(panic=3),0,lambda r:r['panic']==3),('large-string',wasm(body=b'\x41'+s(65536)+b'\x41'+s(1048577)+b'\x10\x00\x41\x00',imp=('atto','print_str','str')),4,None),('loop-main',wasm(body=b'\x03\x40\x0c\x00\x0b\x41\x00'),124,None),('loop-start',wasm(start=True),124,None)]
 for ptr,n,ok in [(65536,0,True),(65537,0,False),(65535,1,True),(65535,2,False),(4294967295,1,False)]:
- packed=(ptr<<32)|n
- if packed>=2**63:packed-=2**64
- body=b'\x42'+s(packed)+b'\x10\x00\x41\x00'
- cases.append((f'print-range-{ptr}-{n}',wasm(body=body,imp=('atto','print_str',True),memory=True),0,lambda r,ok=ok:(r['trap'] is None)==ok))
+ # Compiler ABI: two i32 args (offset, len); ptr values >= 2**31 wrap signed.
+ body=b'\x41'+s(ptr if ptr<2**31 else ptr-2**32)+b'\x41'+s(n)+b'\x10\x00\x41\x00'
+ cases.append((f'print-range-{ptr}-{n}',wasm(body=body,imp=('atto','print_str','str'),memory=True),0,lambda r,ok=ok:(r['trap'] is None)==ok))
 # 2 million zero-byte calls; a bounded buffer must not retain 2M strings.
-body=b'\x41'+s(2000000)+b'\x21\x00\x03\x40\x42\x00\x10\x00\x20\x00\x41\x01\x6b\x22\x00\x0d\x00\x0b\x41\x00'
-cases.append(('empty-output-loop',wasm(body=body,imp=('atto','print_str',True),memory=True,locals_=b'\x01\x01\x7f'),0,lambda r:r['trap'] is None and r['stdout']==''))
+body=b'\x41'+s(2000000)+b'\x21\x00\x03\x40\x41\x00\x41\x00\x10\x00\x20\x00\x41\x01\x6b\x22\x00\x0d\x00\x0b\x41\x00'
+cases.append(('empty-output-loop',wasm(body=body,imp=('atto','print_str','str'),memory=True,locals_=b'\x01\x01\x7f'),0,lambda r:r['trap'] is None and r['stdout']==''))
 def run(c):
  n,b,code,check=c;t=time.monotonic();r=subprocess.run(['node','--input-type=module','-e',Path(P).read_text()],input=b,capture_output=True,timeout=16);d=time.monotonic()-t
  assert r.returncode==code,(n,r.returncode,r.stderr,r.stdout)

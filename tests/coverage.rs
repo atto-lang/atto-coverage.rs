@@ -73,3 +73,25 @@ fn static_manifest_binding_changes_map_identity_and_validates() {
     m.build.static_manifest_sha256=Some("bad".into());
     assert!(m.id().is_err());
 }
+/// Map and failing receipt written by atto-source.java for tests/fixtures/java.atto.
+#[test]
+fn a_java_map_without_positions_is_accepted_and_reported_as_unknown() {
+    let map: Map = serde_json::from_str(include_str!("fixtures/java.map.json")).unwrap();
+    let run: Run = serde_json::from_str(include_str!("fixtures/java.run.json")).unwrap();
+    let mut db = Store::open(Path::new(":memory:")).unwrap();
+    // Java computed the same map identity from its own bytes.
+    assert_eq!(db.import_map(&map).unwrap(), run.map_id);
+    db.import_run(&run).unwrap();
+    let gaps = db.uncovered(&run.map_id, -1, 100).unwrap();
+    assert_eq!(gaps.len(), map.sites.len(), "a failed run proves nothing covered");
+    assert!(gaps.iter().all(|g| g["line"].is_null() && g["column"].is_null()));
+    let ranked = db.fault_localization(&run.map_id, atto_coverage::localize::Formula::Ochiai, 10).unwrap();
+    assert!(ranked.to_string().contains("\"line\":null"), "{ranked}");
+}
+#[test]
+fn half_a_position_is_rejected() {
+    for (line, column) in [(0, 1), (1, 0)] {
+        let mut m = map(); m.sites[0].line = line; m.sites[0].column = column;
+        assert!(m.validate().is_err());
+    }
+}

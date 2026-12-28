@@ -33,7 +33,7 @@ Separate databases have separate snapshots; a join is not an atomic cross-databa
 | README commands | The fixture smoke test (`import-map`, `run`, `summary`, `gate`), `aql` and `query` were executed as written. On `full.wasm`, 13/13 sites are hit and the gate passes with `g8_certified: false`. |
 | Hosted CI | atto-lang Actions are billing-blocked (zero-step jobs are NOT_EXECUTED). An earlier head ran on a parentless tree mirror (memebank/atto-ci run 46285611331, no secrets): 9/9. |
 
-**The compiler side lives in atto-source.rs and is not merged yet.** `attoc --coverage=full --coverage-map MAP.json [--index FACTS]` is atto-lang/atto-source.rs#897 (stacked on #892). It inserts saturating i64 counters (`__atto_cov_<n>`) into the typed IR and emits the v1 map, with `static_manifest_sha256` set when `--index` is passed in the same compile.
+**The compiler side lives in atto-source.rs and is not merged yet.** `attoc --coverage=full --coverage-map MAP.json [--index FACTS]` is atto-lang/atto-source.rs#897 (based on the main repair, #2295). It inserts saturating i64 counters (`__atto_cov_<n>`) into the typed IR and emits the v1 map, with `static_manifest_sha256` set when `--index` is passed in the same compile. It covers synchronous and actor programs, including strings, heap values, host output and throw/raise/trap/catch/defer/recover/finally; programs with generators or tasks are refused with `E_COVERAGE_UNSUPPORTED`. `atto-coverage run` supplies the `print_*` and actor host calls, runs one Wasm instance per actor, adds their counters up, and refuses any guest that imports another one, which today means programs using shared state containers.
 - Without the flag, all 394 accepted fixtures are byte-identical to that compiler's main.
 - Instrumented, 359/359 executable fixtures give the same return value, stdout and `panic_code` as plain builds.
 - `tests/fixtures/*.wasm` and `*.map.json` here are its output.
@@ -84,6 +84,22 @@ atto-coverage qualify-semantic "$DB" policy.json
 atto-coverage mcp "$DB"
 ```
 
+For an explicit single-source Rust/Wasm compile-and-run pilot (requires the compiler from #897 and Node.js):
+
+```sh
+atto coverage run-source "$DB" src/main.atto --compiler /path/to/attoc --unit src/main.atto --test-id main
+```
+
+The extension snapshots the source bytes, requests the full-mode candidate map in a fresh temporary directory, checks source/compiler/target/unit identities, and uses the existing exact-artifact bounded runner. Compilation and identity failures produce no run. A recorded failed or incomplete guest returns nonzero. This is not automatic project discovery, a package build, independent lowered-inventory verification, compiler attestation, semantic assertions, or G8 certification. The compiler and local execution environment must be trusted; no arbitrary compiler flags are forwarded.
+
+To qualify this pilot against a real candidate compiler rather than a prebuilt fixture, explicitly execute the opt-in integration test:
+
+```sh
+ATTO_COVERAGE_TEST_COMPILER=/absolute/path/to/attoc cargo test --test run source_pilot_compiles_and_executes_real_guest -- --ignored
+```
+
+A default test run that ignores this test does not qualify the source workflow. The reference SMT obligations in `formal/coverage_source_pilot.smt2` cover the full-width arithmetic and abstract admission logic, not refinement of Rust or emitted Wasm.
+
 For a supported prebuilt Wasm guest (requires Node.js):
 
 ```sh
@@ -98,7 +114,7 @@ The separate `atto-coverage-runtime` crate uses `no_std` and fixed-size `Bank<N>
 
 ### Evidence model and gates
 
-A v1 map binds ordered semantic sites to declared source tree, compiler/configuration/artifact SHA-256 digests, backend and target, and optionally the AttoIndex static manifest digest. Map import returns the SHA-256 of the typed map serialization, preserving site order. Run receipts include immutable run ID, test ID, exact map ID, completion/pass status, loss count, dense counters and optional assertions. Identical reimports are idempotent; conflicting IDs, wrong counter counts and contradictory complete/lossy evidence are rejected. Only complete, passing, loss-free runs supply eligible hits.
+A v1 map binds ordered semantic sites to declared source tree, compiler/configuration/artifact SHA-256 digests, backend and target, and optionally the AttoIndex static manifest digest. A site's line and column are 1-based, or both 0 when the compiler has no source position (atto-source.java); reports then show `null`. A database created before this was allowed rejects such maps: use a fresh one. Map import returns the SHA-256 of the typed map serialization, preserving site order. Run receipts include immutable run ID, test ID, exact map ID, completion/pass status, loss count, dense counters and optional assertions. Identical reimports are idempotent; conflicting IDs, wrong counter counts and contradictory complete/lossy evidence are rejected. Only complete, passing, loss-free runs supply eligible hits.
 
 | Command | What it checks |
 | --- | --- |
@@ -195,3 +211,132 @@ The Node 22 runner isolates guest compilation/start/main in a worker with a 10-s
 
 ### Host subprocess watchdog
 The Rust host applies a separate 15-second deadline to the trusted Node child, concurrently transfers the exact artifact and drains bounded stdout/stderr (18 MiB plus newline / 64 KiB), and terminates the direct child on error. This is not an OS process-tree or Wasm linear-memory sandbox. The finite admission model is separate from executable Rust qualification.
+
+### Rust/Wasm function inventory compatibility (experimental)
+
+`atto coverage function-inventory GUEST.wasm` inspects the exact artifact's
+`atto.coverage.functions.v1` section and emits its hash plus dense
+`wasm-function/N` identities. A function-only v1 map must use those exact
+ordered IDs, symbols and kind=function; source locations must be supplied
+from independent compiler facts, not invented. No static manifest binding is
+accepted for this pilot. The collector checks the artifact hash and inventory
+before starting Node, then admits only dense, zero-initialized, typed
+read-only () -> i32 getter exports (unsigned conversion on export).
+Legacy i64 global fixtures remain supported separately; their map binding
+is count+artifact hash only. This is compatibility with a trusted compiler
+artifact, not a proof of getter purity, source-to-artifact provenance,
+complete obligations, native AOT execution or G8. Never interpret the
+function-only declared-site gate as full coverage.
+
+## CLI contract
+
+Public command: `atto coverage`, executable `atto-coverage`; v1 records managed or local extension dispatch. The launcher documents `ATTO_COVERAGE_CLI`, `atto coverage list-maps runtime.sqlite` and `atto coverage mcp runtime.sqlite`. Those are host-side operations; compiler/runtime instrumentation and end-to-end coverage qualification remain distinct. Preserve structured output and do not treat missing backend evidence as a pass.
+
+### Specification and qualification
+
+Candidate v1 sources: [commands](https://github.com/atto-lang/atto-cli-spec.md/blob/35de2dfed406db2ad4b74a78ce99ae7b6ff81362/spec/commands-v1.md), [dispatch](https://github.com/atto-lang/atto-cli-spec.md/blob/35de2dfed406db2ad4b74a78ce99ae7b6ff81362/spec/dispatch-v1.md), [manifest/distribution](https://github.com/atto-lang/atto-cli-spec.md/blob/35de2dfed406db2ad4b74a78ce99ae7b6ff81362/spec/cli-manifest-v1.md), [Rust repository layout](https://github.com/atto-lang/atto-cli-spec.md/blob/35de2dfed406db2ad4b74a78ce99ae7b6ff81362/spec/repository-layout-v1.md), [conformance](https://github.com/atto-lang/atto-cli-spec.md/blob/35de2dfed406db2ad4b74a78ce99ae7b6ff81362/spec/conformance-v1.md). These are contract requirements, not release evidence. The component owns its parser; generic dispatch preserves native arguments and structured stdout. Managed installation requires a reviewed exact-version catalog, verified artifacts and qualified direct/launcher operation tests; layout/help alone is not qualification. Record unsupported and not-executed cases explicitly.
+
+
+<!-- atto-cli-bootstrap:begin -->
+
+## AttoLang CLI component
+
+AttoLang compiler-native coverage analysis CLI.
+
+### Responsibilities
+
+Collect, inspect and qualify execution and semantic coverage.
+
+### Command-line interface
+
+Target launcher interface:
+
+```bash
+atto coverage --help
+```
+
+Command availability depends on implementation,
+launcher registration and release qualification.
+
+### Architecture requirements
+
+- All user-facing executables must be written in Rust.
+- Use flags-2-env for command-line argument parsing.
+- Maintain a versioned .cli-flags.toml.
+- Use atto-cli-core.rs for shared CLI infrastructure.
+- Support independent installation and versioning.
+- Support delegation from the canonical atto launcher.
+- Preserve argument ordering, boundaries and exit codes.
+- Do not require Python for CLI execution.
+- Preserve explicit error handling.
+- Reject unsupported operations instead of silently succeeding.
+
+### Installation and distribution
+
+Qualified components should support:
+
+- Atto managed component catalogs.
+- Versioned HTTPS release archives.
+- Homebrew, where an approved package exists.
+- Local Rust source builds.
+
+Installation instructions must distinguish available
+release channels from planned distribution methods.
+
+### Testing and conformance
+
+Maintain appropriate:
+
+- Rust unit tests.
+- Integration tests.
+- CLI argument parsing tests.
+- Positive and negative acceptance tests.
+- Property-based tests.
+- Direct executable conformance tests.
+- Launcher-mediated conformance tests.
+- Cross-backend equivalence tests.
+- Formal models and verification where applicable.
+
+Tests must distinguish:
+
+- PASSED
+- FAILED
+- UNSUPPORTED
+- NOT_EXECUTED
+- INCONCLUSIVE
+
+A source-only check, skipped test or zero-step CI
+workflow does not establish executable conformance.
+
+### Repository metadata
+
+| Property | Desired value |
+| --- | --- |
+| Repository | atto-lang/atto-coverage.rs |
+| Language | Rust |
+| Category | code-coverage |
+| Homepage | https://atto-lang.github.io |
+| Topics | atto-lang, rust, cli, developer-tools, code-coverage |
+
+### Related repositories
+
+- [AttoLang](https://github.com/atto-lang)
+- [atto-cli](https://github.com/atto-lang/atto-cli)
+- [atto-cli-core.rs](https://github.com/atto-lang/atto-cli-core.rs)
+- [atto-spec](https://github.com/atto-lang/atto-spec)
+- [atto-cli-spec.md](https://github.com/atto-lang/atto-cli-spec.md)
+- [atto-cli-conformance](https://github.com/atto-lang/atto-cli-conformance)
+- [atto-platform-conformance](https://github.com/atto-lang/atto-platform-conformance)
+- [atto-tooling-conformance](https://github.com/atto-lang/atto-tooling-conformance)
+- [atto-formal-verification](https://github.com/atto-lang/atto-formal-verification)
+- [flags-2-env](https://github.com/flags-2-env/flags-2-env)
+
+### Implementation status
+
+Consult the repository implementation, exact-commit
+test evidence and qualified release catalog.
+
+This documentation does not independently establish
+feature availability or backend parity.
+
+<!-- atto-cli-bootstrap:end -->

@@ -20,6 +20,7 @@ fn fields(service: Service, name: &str) -> Option<&'static [Field]> {
         (Service::Coverage, "coverage_summary") => &[("map_id", Digest, true)],
         (Service::Coverage, "find_uncovered_sites") => &[("map_id", Digest, true), ("after", Ordinal, false), ("limit", Limit, false)],
         (Service::Coverage, "find_tests_covering") => &[("map_id", Digest, true), ("semantic_id", Text, true), ("after", Cursor, false), ("limit", Limit, false)],
+        (Service::Coverage, "fault_localization") => &[("map_id", Digest, true), ("formula", Text, false), ("limit", Limit, false)],
         (Service::Index, "atto_index_resolve") => &[("target", Text, true), ("limit", Limit, false)],
         (Service::Index, "atto_index_references") => &[("target", Text, true), ("limit", Limit, false)],
         (Service::Index, "atto_index_callers" | "atto_index_callees") => &[("target", Text, true), ("depth", Depth, false), ("limit", Limit, false)],
@@ -96,6 +97,34 @@ mod tests {
         assert!(parse(Service::Coverage, &"x".repeat(MAX_QUERY + 1)).is_err());
         assert!(query_text(&serde_json::json!({"query":"call list_coverage_maps","extra":1})).is_err());
     }
+
+    #[test]
+    fn utf8_text_budget_matches_contract() {
+        for (s, admitted) in [
+            ("x".repeat(512), true), ("x".repeat(513), false),
+            ("é".repeat(256), true), ("é".repeat(257), false),
+            ("😀".repeat(128), true), ("😀".repeat(129), false),
+        ] {
+            let quoted = serde_json::to_string(&s).unwrap();
+            let q = format!("call atto_index_resolve\ntarget = {quoted}");
+            assert_eq!(parse(Service::Index, &q).is_ok(), admitted, "{} bytes", s.len());
+            let q = format!("call list_coverage_maps\nafter = {quoted}");
+            assert_eq!(parse(Service::Coverage, &q).is_ok(), admitted, "{} bytes", s.len());
+        }
+    }
+
+    #[test]
+    fn fault_localization_parser_is_service_scoped() {
+        let id = "a".repeat(64);
+        let q = format!("call fault_localization\nmap_id = \"{id}\"");
+        assert_eq!(parse(Service::Coverage, &q).unwrap().args["limit"], 50);
+        assert!(parse(Service::Index, &q).is_err());
+        assert!(parse(Service::Coverage, "call fault_localization").is_err());
+        assert!(parse(Service::Coverage, &format!("{q}\nformula = \"ochiai\"")).is_ok());
+        assert!(parse(Service::Coverage, &format!("{q}\nformula = 1")).is_err());
+        assert!(parse(Service::Coverage, &format!("{q}\nlimit = 101")).is_err());
+    }
+
     #[test]
     fn finite_budget_boundary() {
         for n in 0..=150 {

@@ -108,6 +108,18 @@ fn bounded_child(mut cmd: Command, bytes: Vec<u8>, timeout: std::time::Duration)
 }
 
 pub fn execute(map: &Map, wasm: &Path, test_id: &str, node: &str) -> Result<ExecOutcome> {
+    execute_inner(map,wasm,test_id,node,None)
+}
+pub(crate) fn execute_scalar(map:&Map,wasm:&Path,test_id:&str,node:&str,inputs:&[String])->Result<ExecOutcome>{
+    if inputs.len()>16||inputs.iter().any(|v|!canonical_i64(v)){
+        return crate::deny("invalid canonical i64 scalar inputs");
+    }
+    execute_inner(map,wasm,test_id,node,Some(inputs))
+}
+pub(crate) fn canonical_i64(v:&str)->bool {
+    v.len()<=20 && v.parse::<i64>().is_ok_and(|n|n.to_string()==v)
+}
+fn execute_inner(map:&Map,wasm:&Path,test_id:&str,node:&str,inputs:Option<&[String]>)->Result<ExecOutcome>{
     // Reserve space for the separator and the full u128 timestamp.
     // Reject invalid test identities before starting any guest process.
     if !crate::valid_id(test_id) || test_id.len() > 472 {
@@ -122,13 +134,24 @@ pub fn execute(map: &Map, wasm: &Path, test_id: &str, node: &str) -> Result<Exec
         return Err(format!("artifact mismatch: map describes {} but {} is {}", map.build.artifact_sha256, wasm.display(), got).into());
     }
     let map_id = map.id()?;
+    let (inventory,site_count) = crate::function_inventory::parse_profiles(&bytes)?;
+    if let Some(symbols) = &inventory { crate::function_inventory::validate_map(map,symbols)?; }
+    if let Some(count) = site_count { crate::function_inventory::validate_site_map(map,count)?; }
+    else if crate::function_inventory::site_config(map) { return Err("missing site getter inventory".into()); }
     // The child consumes the same bytes we hashed, not a reopened filename.
     // No temporary script or guest path to replace between check and use.
     let mut cmd=Command::new(node);
-    cmd.args(["--input-type=module","-e",RUNNER]).env_remove("NODE_OPTIONS");
+    cmd.args(["--input-type=module","-e",RUNNER]).env_remove("NODE_OPTIONS")
+        .env_remove("ATTO_COVERAGE_SCALAR_INPUTS_JSON");
+    if let Some(inputs)=inputs{
+        cmd.env("ATTO_COVERAGE_SCALAR_INPUTS_JSON",serde_json::to_string(inputs)?);
+    }
     let output=bounded_child(cmd,bytes,std::time::Duration::from_secs(15))?;
     let v:Value=serde_json::from_slice(&output)?;
     if v.get("unsupported").is_some(){return Err("unsupported runner import or export".into());}
+    let profile = v["profile"].as_str().ok_or("missing counter ABI profile")?;
+    let expected = if inventory.is_some() { "functions-v1" } else if site_count.is_some() { "sites-v1" } else { "legacy-i64" };
+    if profile != expected { return Err("runner counter ABI mismatch".into()); }
     let counters: Vec<u64> = v["counters"].as_array().ok_or("runner output lacks counters")?
         .iter().map(|c| c.as_u64().ok_or("non-integer counter")).collect::<std::result::Result<_, _>>()?;
     if counters.len() != map.sites.len() {
@@ -155,12 +178,90 @@ pub fn execute(map: &Map, wasm: &Path, test_id: &str, node: &str) -> Result<Exec
     Ok(ExecOutcome { run, stdout: v["stdout"].as_str().unwrap_or("").to_string(), ret: v["ret"].as_str().map(str::to_string), trap })
 }
 
+
+/// Standalone single-source pilot. This is declared-map execution, NOT an
+/// independent inventory, trusted build attestation, or G8 qualification.
+pub fn compile_and_record(db: &Path, source: &Path, unit: &str, test_id: &str,
+                          compiler: &Path, node: &str) -> Result<Value> {
+    use std::fs;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    const MAX_SOURCE: usize = 8 * 1024 * 1024;
+    const MAX_COMPILER: usize = 256 * 1024 * 1024;
+    const MAX_MAP: usize = 128 * 1024 * 1024;
+    fn read_limit(path: &Path, limit: usize) -> Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        fs::File::open(path)?.take((limit + 1) as u64).read_to_end(&mut bytes)?;
+        if bytes.len() > limit { return Err("coverage build input exceeds budget".into()); }
+        Ok(bytes)
+    }
+    fn valid_unit(s: &str) -> bool {
+        !s.is_empty() && s.len() <= 256 && s.ends_with(".atto")
+            && !s.contains('\\') && !s.contains(':') && !s.chars().any(char::is_control)
+            && s.split('/').all(|p| !p.is_empty() && p != "." && p != "..")
+    }
+    if !valid_unit(unit) { return Err("expected canonical relative .atto unit".into()); }
+    if !crate::valid_id(test_id) || test_id.len() > 472 {
+        return Err("invalid or oversized test ID".into());
+    }
+    // Explicit executable, not PATH lookup, shell, project configuration or
+    // arbitrary compiler flags. The caller must trust the selected compiler.
+    let compiler = fs::canonicalize(compiler)?;
+    if !compiler.is_file() { return Err("compiler is not a file".into()); }
+    let compiler_digest = hex(&read_limit(&compiler, MAX_COMPILER)?);
+    let source_bytes = read_limit(source, MAX_SOURCE)?;
+    std::str::from_utf8(&source_bytes)?;
+    let source_identity = format!("sha256:{}", hex(&source_bytes));
+    // Atomic create, no reuse of pre-existing output files. The caller must
+    // use a trusted local temp directory and an isolated execution environment.
+    let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    let dir = std::env::temp_dir().join(format!("atto-coverage-build-{}-{nonce}", std::process::id()));
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(&dir)?;
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
+    let _cleanup = Cleanup(dir.clone());
+    let dir = fs::canonicalize(dir)?;
+    let workspace = dir.join("workspace");
+    fs::create_dir(&workspace)?;
+    let snapshot = workspace.join(unit);
+    fs::create_dir_all(snapshot.parent().ok_or("invalid snapshot parent")?)?;
+    let map_path = dir.join("map.json");
+    let wasm = dir.join("guest.wasm");
+    fs::write(&snapshot, &source_bytes)?;
+    let mut cmd = Command::new(&compiler);
+    cmd.current_dir(&workspace)
+        .arg("--coverage=full").arg("--coverage-map").arg(&map_path)
+        .arg("--index-unit").arg(unit).arg(&snapshot).arg("-o").arg(&wasm);
+    bounded_child(cmd, Vec::new(), Duration::from_secs(60))?;
+    let map: Map = serde_json::from_slice(&read_limit(&map_path, MAX_MAP)?)?;
+    map.validate()?;
+    let config = b"atto-coverage-config-v1;mode=full;backend=atto-source.rs;target=wasm32-browser-guest;site-keys=checked-ordinal-v1";
+    if map.build.config_sha256 != hex(config)
+        || map.build.source_tree != source_identity
+        || read_limit(&snapshot, MAX_SOURCE)? != source_bytes
+        || map.build.compiler_sha256 != compiler_digest
+        || map.build.backend != "atto-source.rs"
+        || map.build.target != "wasm32-browser-guest"
+        || map.sites.iter().any(|s| s.file != unit)
+        || hex(&read_limit(&compiler, MAX_COMPILER)?) != compiler_digest
+    {
+        return Err("coverage build identity or unit mismatch".into());
+    }
+    // The runner independently hashes the actual artifact bytes before
+    // execution. No run is imported on compilation/identity failure.
+    run_and_record(db, &map, &wasm, test_id, node)
+}
+
 /// Import map + run into `db` and return a JSON receipt.
 pub fn run_and_record(db: &Path, map: &Map, wasm: &Path, test_id: &str, node: &str) -> Result<Value> {
     let o = execute(map, wasm, test_id, node)?;
     let mut store = Store::open(db)?;
-    let map_id = store.import_map(map)?;
-    store.import_run(&o.run)?;
+    let map_id = store.import_map_and_run(map, &o.run)?;
     let summary = Store::read_only(db)?.summary(&map_id)?;
     Ok(json!({"map_id": map_id, "run_id": o.run.run_id, "test_id": o.run.test_id, "passed": o.run.passed,
         "complete": o.run.complete, "ret": o.ret, "trap": o.trap, "stdout": o.stdout,
