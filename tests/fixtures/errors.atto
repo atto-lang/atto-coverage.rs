@@ -1,0 +1,35 @@
+fnc raises(): int raises(Error) {
+  raise Error("boom");
+}
+fnc throws(int v): int throws(Error) {
+  if v > 1 then
+    throw Error("t");
+  fi
+  return v;
+}
+fnc recovers(): int {
+  defer { stdio.println("cleanup"); };
+  recover |err, cursor| -> { return 40; };
+  return raises();
+}
+fnc guarded(int v): int {
+  let int out = 0;
+  try {
+    out = throws(v);
+  } catch (Error e) {
+    out = 2;
+  } finally {
+    stdio.println("finally");
+  }
+  return out;
+}
+fnc quiet(): int {
+  defer { stdio.println("quiet"); };
+  recover |err, cursor| -> { return 99; };
+  try {
+    return throws(0);
+  } catch (Error e) {
+    return 98;
+  }
+}
+pub fnc main(): int { return recovers() + guarded(5) + guarded(1) + quiet(); }

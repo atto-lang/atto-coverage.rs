@@ -1,0 +1,10 @@
+fnc quotient(int n): int { return 10 / n; }
+
+pub fnc main(): int {
+  let int t = 0;
+  for (let int i = 2; i >= 0; i--) do
+    do if i eq 1 then t = t + 1; fi
+    t = t + quotient(i);
+  done
+  return t;
+}
