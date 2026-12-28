@@ -8,7 +8,8 @@ CREATE TABLE IF NOT EXISTS cov_maps(
 CREATE TABLE IF NOT EXISTS cov_sites(
  map_id TEXT NOT NULL REFERENCES cov_maps(map_id), ordinal INTEGER NOT NULL CHECK(ordinal>=0),
  semantic_id TEXT NOT NULL, kind TEXT NOT NULL, symbol TEXT NOT NULL, file TEXT NOT NULL,
- line INTEGER NOT NULL CHECK(line>0), column_no INTEGER NOT NULL CHECK(column_no>0),
+ -- 0:0 means the compiler has no position for the site; never only one of them.
+ line INTEGER NOT NULL CHECK(line>=0), column_no INTEGER NOT NULL CHECK(column_no>=0 AND (column_no=0)=(line=0)),
  PRIMARY KEY(map_id,ordinal), UNIQUE(map_id,semantic_id)
 );
 CREATE TABLE IF NOT EXISTS cov_runs(

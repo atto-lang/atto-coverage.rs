@@ -10,6 +10,7 @@ jobs:
       - name: Bounded evidence models
         run: |
           python3 formal/qualification_model.py
+          python3 formal/clean_cohort_model.py
           python3 formal/host_watchdog_model.py
           python3 formal/assertions_model.py
           node formal/wasm_probe_model.js
@@ -26,6 +27,7 @@ jobs:
           python3 formal/counter_quiescence_model.py
           python3 formal/quiescent_bank_model.py
           node formal/quiescent_packed_refinement.mjs
+          node formal/quiescent_release_sequence.mjs
           node formal/actor_snapshot_model.mjs
           python3 formal/cohort_adapter_model.py
           python3 -O formal/cohort_adapter_model.py
@@ -80,8 +82,13 @@ jobs:
           printf '%s\n' unsat unsat unsat unsat unsat sat sat | diff - /tmp/aggregate-results
       - name: Prove full-width quiescent bank word invariants
         run: |
-          z3 -smt2 formal/quiescent_word.smt2 > /tmp/quiescent-word-results
-          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat sat | diff - /tmp/quiescent-word-results
+          python3 - <<'PY'
+          import subprocess
+          out = subprocess.check_output(['z3', '-smt2', 'formal/quiescent_word.smt2'],
+                                        text=True, timeout=30)
+          assert out.split() == ['unsat'] * 8 + ['sat'] * 4, out
+          print('8 invariant violations UNSAT; 4 negative controls SAT')
+          PY
       - name: Prove full-width quiescent bank transition composition
         run: |
           z3 -smt2 formal/quiescent_composition.smt2 > /tmp/quiescent-composition-results
