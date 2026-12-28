@@ -68,3 +68,69 @@ fn unsuccessful_runner_never_supplies_eligible_evidence(){
     let e=exec::execute(&map("pay.map.json"),&fx("pay.wasm"),"t","no-such-atto-node-executable").err().unwrap();
     assert!(!e.to_string().is_empty());
 }
+
+#[test]
+fn source_pilot_rejects_invalid_unit_before_compilation() {
+    let d = db("source-pilot-invalid-unit");
+    for unit in ["", "/a.atto", "../a.atto", "a//b.atto", "a\\b.atto", "a.txt"] {
+        let e = exec::compile_and_record(&d, Path::new("missing.atto"), unit, "test",
+            Path::new("missing-compiler"), "node").err().unwrap().to_string();
+        assert!(e.contains("canonical relative"), "{unit}: {e}");
+        assert!(!d.exists());
+    }
+}
+
+#[test]
+fn source_pilot_rejects_missing_compiler_without_evidence() {
+    let d = db("source-pilot-missing-compiler");
+    assert!(exec::compile_and_record(&d, Path::new("missing.atto"), "a.atto", "test",
+        Path::new("missing-compiler-atto-coverage"), "node").is_err());
+    assert!(!d.exists());
+}
+
+#[test]
+#[ignore = "requires explicit candidate attoc and Node; run with --ignored"]
+fn source_pilot_compiles_and_executes_real_guest() {
+    let compiler = std::env::var_os("ATTO_COVERAGE_TEST_COMPILER")
+        .expect("set ATTO_COVERAGE_TEST_COMPILER to the actual #897 compiler");
+    let d = db("source-pilot-real-compiler");
+    let input = d.with_extension("atto");
+    std::fs::write(&input, "fnc main(): int { return 42; }\n").unwrap();
+    let result = exec::compile_and_record(&d, &input, "src/main.atto", "real-compiler",
+        Path::new(&compiler), "node");
+    let _ = std::fs::remove_file(&input);
+    let r = result.unwrap();
+    assert_eq!(r["ret"], "42");
+    assert_eq!(r["passed"], true);
+    assert_eq!(r["complete"], true);
+    assert_eq!(r["summary"]["g8_certified"], false);
+    assert!(r["sites_hit"].as_u64().unwrap() > 0);
+    let _ = std::fs::remove_file(&d);
+}
+
+#[test]
+fn error_and_cleanup_hooks_are_recorded_from_a_guest_that_prints_strings() {
+    assert!(node_available(),"Node required for coverage runner qualification");
+    let d = db("errors");
+    let r = exec::run_and_record(&d, &map("errors.map.json"), &fx("errors.wasm"), "errors-main", "node").unwrap();
+    assert_eq!((r["passed"].clone(), r["ret"].clone()), (true.into(), "43".into()), "{r}");
+    assert_eq!(r["stdout"], "cleanup\nfinally\nfinally\nquiet\n");
+    let kinds = r["summary"]["kinds"].as_array().unwrap();
+    let of = |k: &str| kinds.iter().find(|x| x["kind"] == k).map(|x| (x["covered"].clone(), x["total"].clone())).unwrap();
+    // quiet() registers a recover and a catch that never run.
+    assert_eq!(of("error"), (4.into(), 6.into()), "{r}");
+    assert_eq!(of("cleanup"), (3.into(), 3.into()), "{r}");
+    let _ = std::fs::remove_file(&d);
+}
+
+#[test]
+fn actor_counters_are_added_across_instances() {
+    assert!(node_available(),"Node required for coverage runner qualification");
+    let m = map("actors.map.json");
+    let o = exec::execute(&m, &fx("actors.wasm"), "actors-main", "node").unwrap();
+    assert!(o.run.passed, "{:?}", o.trap);
+    // Each instance has its own state: only a's second message is doubled.
+    assert_eq!(o.stdout, "5\n12\n7\n");
+    let receive = m.sites.iter().position(|s| s.kind == "function" && s.symbol.starts_with("Doubler.receive")).unwrap();
+    assert_eq!(o.run.hits[receive], 3, "two messages to a plus one to b");
+}
