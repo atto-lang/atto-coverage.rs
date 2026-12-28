@@ -1,0 +1,21 @@
+actor Doubler
+    let int seen = 0;
+    receive(ActorMail<int> mail): void {
+        self.seen = self.seen + 1;
+        if self.seen > 1 then
+            stdio.println(mail.value * 2);
+            return;
+        fi
+        stdio.println(mail.value);
+        return;
+    }
+end
+
+pub fnc main(): int {
+    val a = spawn Doubler();
+    val b = spawn Doubler();
+    a.send(5);
+    a.send(6);
+    b.send(7);
+    return 0;
+}

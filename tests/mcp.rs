@@ -34,7 +34,8 @@ fn stdio_protocol_and_query_boundary() {
     let stdout=String::from_utf8(output.stdout).unwrap();
     let rows:Vec<Value>=stdout.lines().map(|s|serde_json::from_str(s).unwrap()).collect();
     assert_eq!(rows.len(),8);
-    assert_eq!(rows[0]["result"]["protocolVersion"],"2025-03-26");
+    // 2025-03-26 is not a supported version, so the server offers its fallback.
+    assert_eq!(rows[0]["result"]["protocolVersion"],"2025-06-18");
     // typed AQL v0 (execute_aql) and the earlier AQL preview (atto_query) are both served
     let names:Vec<&str>=rows[1]["result"]["tools"].as_array().unwrap().iter().map(|t|t["name"].as_str().unwrap()).collect();
     assert_eq!(names.len(),7,"{names:?}");
