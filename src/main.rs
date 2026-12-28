@@ -24,7 +24,7 @@ fn run() -> Result<()> {
         return Err("atto coverage: automatic instrumented build/test workflow is not implemented yet; use atto coverage --help for evidence commands".into());
     }
     if a.len()==1 && matches!(a[0].as_str(),"--help"|"-h"|"help") {
-        println!("atto coverage\n  import-map DB MAP_JSON\n  import-run DB RUN_JSON\n  import-bound-run DB RECEIPT_JSON\n  review-bound-receipts DB POLICY_JSON\n  closed-policy MAP_JSON SUITE_JSON SUITE_SHA256\n  run-closed-contract DB MAP_JSON GUEST.wasm SUITE_JSON SUITE_SHA256 TEST_ID [NODE]\n  list-maps DB\n  summary DB MAP_ID\n  gate DB MAP_ID\n  qualify DB POLICY_JSON\n  qualify-semantic DB POLICY_JSON\n  plan-probes INVENTORY_JSON\n  verify-map INVENTORY_JSON MAP_JSON\n  aql DB QUERY\n  pr prioritize DB REQUEST_JSON\n  pr delta DB BASE_MAP HEAD_MAP BASE_TREE HEAD_TREE BASE_MANIFEST HEAD_MANIFEST\n  mcp DB\n  run DB MAP_JSON GUEST.wasm [--test-id ID] [--node PATH]\n  serve [--db PATH] [--port PORT]\n  query DB AQL\n  localize DB MAP_ID [ochiai|tarantula|dstar]\nAutomatic build/test workflow pending compiler integration.");
+        println!("atto coverage\n  import-map DB MAP_JSON\n  import-run DB RUN_JSON\n  import-bound-run DB RECEIPT_JSON\n  review-bound-receipts DB POLICY_JSON\n  qualify-bound-semantic DB POLICY_JSON\n  closed-policy MAP_JSON SUITE_JSON SUITE_SHA256\n  run-closed-contract DB MAP_JSON GUEST.wasm SUITE_JSON SUITE_SHA256 TEST_ID [NODE]\n  list-maps DB\n  summary DB MAP_ID\n  gate DB MAP_ID\n  qualify DB POLICY_JSON\n  qualify-semantic DB POLICY_JSON\n  plan-probes INVENTORY_JSON\n  verify-map INVENTORY_JSON MAP_JSON\n  aql DB QUERY\n  pr prioritize DB REQUEST_JSON\n  pr delta DB BASE_MAP HEAD_MAP BASE_TREE HEAD_TREE BASE_MANIFEST HEAD_MANIFEST\n  mcp DB\n  run DB MAP_JSON GUEST.wasm [--test-id ID] [--node PATH]\n  run-source DB SOURCE --compiler PATH --unit LOGICAL.atto --test-id ID\n  serve [--db PATH] [--port PORT]\n  studio\n  query DB AQL\n  localize DB MAP_ID [ochiai|tarantula|dstar]\nAutomatic build/test workflow pending compiler integration.");
         return Ok(());
     }
     let cmd=arg(&a,0)?;
@@ -36,6 +36,12 @@ fn run() -> Result<()> {
             return Ok(());
         }
         ("closed-policy",_) => return Err("usage: closed-policy MAP_JSON SUITE_JSON SUITE_SHA256".into()),
+        ("studio",1) => {
+            // Native tool descriptor for Atto Studio (protocol 1.0).
+            // Permissions are requests, never grants.
+            println!(r#"{{"id":"atto.coverage","version":"0.1.0","protocol_version":"1.0","kind":"native_tool","capabilities":["coverage_gate","fault_localization","mcp","web_ui"],"commands":[{{"id":"coverage.serve","title":"Serve coverage web UI"}},{{"id":"coverage.mcp","title":"Coverage MCP server"}}],"permissions":[{{"kind":"fs_read","path_glob":"**/*.json"}},{{"kind":"ui_notify"}}],"limits":{{"max_input_bytes":134217728,"max_query_rows":10000}}}}"#);
+            return Ok(());
+        }
         ("plan-probes",2) => {
             println!("{}", serde_json::to_string(&load::<Inventory>(arg(&a,1)?)?.plan()?)?);
             return Ok(());
@@ -90,6 +96,12 @@ fn run() -> Result<()> {
             println!("{v}");
             if v["declared_inventory_match"]!=true {return Err("bound receipt inventory mismatch".into());}
         },
+        ("qualify-bound-semantic",3) => {
+            let p=load::<atto_coverage::bound_receipts::CombinedPolicy>(arg(&a,2)?)?;
+            let v=Store::read_only(db)?.qualify_bound_semantic(&p)?;
+            println!("{v}");
+            if v["declared_combined_gate"]!=true {return Err("combined declared qualification failed".into());}
+        },
         ("run-closed-contract",7) | ("run-closed-contract",8) => {
             let map=load::<Map>(&a[2])?;
             let node=a.get(7).map(String::as_str).unwrap_or("node");
@@ -114,6 +126,16 @@ fn run() -> Result<()> {
         }
         ("aql",3) => { let q=aql::parse(aql::Service::Coverage,arg(&a,2)?)?; println!("{}",call(&Store::read_only(db)?,&json!({"name":q.name,"arguments":q.args}))?); },
         ("mcp",2) => serve(&Store::read_only(db)?)?,
+        ("run-source",9) if a[3]=="--compiler" && a[5]=="--unit" && a[7]=="--test-id" => {
+            let node = std::env::var("ATTO_COVERAGE_NODE").unwrap_or_else(|_| "node".into());
+            let receipt = atto_coverage::exec::compile_and_record(db, Path::new(&a[2]),
+                &a[6], &a[8], Path::new(&a[4]), &node)?;
+            println!("{receipt}");
+            if receipt["passed"] != true || receipt["complete"] != true {
+                return Err("coverage source run failed or incomplete".into());
+            }
+        }
+        ("run-source",_) => return Err("usage: atto coverage run-source DB SOURCE --compiler PATH --unit LOGICAL.atto --test-id ID".into()),
         ("run",n) if n >= 4 => {
             let mut test_id = Path::new(arg(&a,3)?).file_stem().and_then(|s| s.to_str()).unwrap_or("guest").to_string();
             let mut node = std::env::var("ATTO_COVERAGE_NODE").unwrap_or_else(|_| "node".into());
@@ -169,9 +191,16 @@ fn dispatch(store: &Store, v: Value, state: &mut u8) -> Option<Value> {
     }
     let result=match method {
         "initialize" if *state==0 => {
-            if !v["params"]["protocolVersion"].is_string() { return Some(error(id,-32602,"protocolVersion required")); }
+            // Negotiate the versions atto-studio-mcp supports; echo the
+            // client's choice when supported, else fall back to 2025-06-18.
+            let requested=v["params"]["protocolVersion"].as_str();
+            let version=match requested {
+                Some("2025-06-18") | Some("2024-11-05") => requested.unwrap(),
+                Some(_) => "2025-06-18",
+                None => return Some(error(id,-32602,"protocolVersion required")),
+            };
             *state=1;
-            json!({"protocolVersion":"2025-03-26","capabilities":{"tools":{}},"serverInfo":{"name":"atto-coverage","version":"0.1.0"}})
+            json!({"protocolVersion":version,"capabilities":{"tools":{}},"serverInfo":{"name":"atto-coverage","version":"0.1.0"}})
         }
         "ping" => json!({}),
         "tools/list" if *state==2 => json!({"tools":tools()}),
@@ -206,4 +235,60 @@ fn serve(store: &Store) -> Result<()> {
 }
 fn main() {
     if let Err(e)=run() { eprintln!("{e}"); std::process::exit(1); }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn json_depth(v: &Value) -> usize {
+        match v {
+            Value::Array(a) => a.iter().map(json_depth).max().unwrap_or(0) + 1,
+            Value::Object(o) => o.values().map(json_depth).max().unwrap_or(0) + 1,
+            _ => 0,
+        }
+    }
+    fn json_nodes(v: &Value) -> usize {
+        1 + match v {
+            Value::Array(a) => a.iter().map(json_nodes).sum(),
+            Value::Object(o) => o.values().map(json_nodes).sum(),
+            _ => 0,
+        }
+    }
+
+    #[test]
+    fn tools_list_within_atto_studio_mcp_bounds() {
+        // Bounds from atto-studio-mcp: <=256 tools, names <=64 bytes and
+        // [A-Za-z0-9_.:-], descriptions <=8 KiB, schemas <=64 KiB,
+        // JSON depth <=16, <=4096 nodes.
+        let tools = tools();
+        assert!(tools.as_array().unwrap().len() <= 256);
+        for t in tools.as_array().unwrap() {
+            let name = t["name"].as_str().unwrap();
+            assert!(name.len() <= 64 && !name.is_empty());
+            assert!(name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'-')), "{name}");
+            assert!(t["description"].as_str().unwrap().len() <= 8192);
+            let schema = t["inputSchema"].to_string();
+            assert!(schema.len() <= 65536, "{name}");
+            assert!(json_depth(&t["inputSchema"]) <= 16, "{name}");
+            assert!(json_nodes(&t["inputSchema"]) <= 4096, "{name}");
+        }
+    }
+
+    #[test]
+    fn initialize_negotiates_atto_studio_mcp_versions() {
+        let dir = std::env::temp_dir().join(format!("atto-coverage-mcp-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&PathBuf::from(&dir).join("test.sqlite")).unwrap();
+        let mut state = 0u8;
+        let r = dispatch(&store, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}), &mut state).unwrap();
+        assert_eq!(r["result"]["protocolVersion"], "2024-11-05");
+        assert_eq!(state, 1);
+        let mut state = 0u8;
+        let r = dispatch(&store, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}), &mut state).unwrap();
+        assert_eq!(r["result"]["protocolVersion"], "2025-06-18");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
