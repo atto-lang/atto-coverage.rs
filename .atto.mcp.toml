@@ -1,0 +1,10 @@
+# Draft inventory only; caller must supply its database explicitly.
+schema_version = "1"
+status = "experimental"
+
+[mcp]
+name = "atto-coverage"
+transport = "stdio"
+entrypoint = "atto-coverage"
+args = ["mcp"]
+required_arguments = ["database"]
