@@ -2,6 +2,7 @@
 
 pub mod qualification;
 pub mod inventory;
+pub mod feature_observation;
 pub mod exec;
 pub mod function_inventory;
 pub mod pr;
@@ -48,6 +49,7 @@ pub struct Site {
     pub kind: String,
     pub symbol: String,
     pub file: String,
+    /// 1-based. Line and column are both 0 when the compiler has no position.
     pub line: u32,
     pub column: u32,
 }
@@ -72,7 +74,7 @@ impl Map {
         let mut ids = HashSet::new();
         for s in &self.sites {
             if !valid_id(&s.semantic_id) || !ids.insert(&s.semantic_id) ||
-                !valid_id(&s.symbol) || !valid_id(&s.file) || s.line == 0 || s.column == 0 ||
+                !valid_id(&s.symbol) || !valid_id(&s.file) || (s.line == 0) != (s.column == 0) ||
                 !matches!(s.kind.as_str(), "function" | "region" | "branch" | "condition" |
                     "error" | "cleanup" | "ownership" | "cancellation" | "actor" | "resource") {
                 return deny("invalid or duplicate coverage site");
@@ -106,6 +108,9 @@ pub struct Assertion {
     pub contract_id: String,
     pub passed: bool,
 }
+
+/// A stored position for reports: 0 means unknown and is reported as null.
+pub(crate) fn known(position: i64) -> Option<i64> { (position != 0).then_some(position) }
 
 const SCHEMA: &str = include_str!("schema.sql");
 pub struct Store { conn: Connection }
@@ -292,7 +297,7 @@ impl Store {
         let mut stmt = self.conn.prepare("SELECT ordinal,semantic_id,kind,symbol,file,line,column_no FROM cov_sites s WHERE map_id=?1 AND ordinal>?2 AND NOT EXISTS(SELECT 1 FROM cov_eligible_hits h WHERE h.map_id=s.map_id AND h.ordinal=s.ordinal) ORDER BY ordinal LIMIT ?3")?;
         let rows = stmt.query_map(params![map,after,limit], |r| Ok(serde_json::json!({
             "ordinal":r.get::<_,i64>(0)?,"semantic_id":r.get::<_,String>(1)?,"kind":r.get::<_,String>(2)?,
-            "symbol":r.get::<_,String>(3)?,"file":r.get::<_,String>(4)?,"line":r.get::<_,u32>(5)?,"column":r.get::<_,u32>(6)?
+            "symbol":r.get::<_,String>(3)?,"file":r.get::<_,String>(4)?,"line":known(r.get(5)?),"column":known(r.get(6)?)
         })))?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     }

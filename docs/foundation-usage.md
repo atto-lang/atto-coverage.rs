@@ -33,7 +33,7 @@ runs in that map; it is not G8 certification.
 ## MCP (stdio, read-only)
 
 Configure a local MCP client with command `atto` and args
-`["coverage", "mcp", "/absolute/path/to/runtime.sqlite"]`. Protocol 2025-03-26, JSON-RPC
+`["coverage", "mcp", "/absolute/path/to/runtime.sqlite"]`. Protocols 2025-06-18 and 2024-11-05 (any other request is offered 2025-06-18), JSON-RPC
 newline framing; initialize then notifications/initialized. Tools:
 list_coverage_maps, coverage_summary, find_uncovered_sites, find_tests_covering.
 No arbitrary SQL, mutations or network listener. Paginate uncovered results

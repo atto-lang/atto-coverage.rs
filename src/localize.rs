@@ -91,14 +91,14 @@ impl Store {
                     let e = by_fn.entry(symbol.clone()).or_insert((f64::MIN, id.clone(), line));
                     if sc > e.0 { *e = (sc, id.clone(), line); }
                     sites.push((sc, json!({"ordinal": ordinal, "semantic_id": id, "kind": kind, "symbol": symbol,
-                        "file": file, "line": line, "failing_runs_executing": ef, "passing_runs_executing": ep})));
+                        "file": file, "line": crate::known(line), "failing_runs_executing": ef, "passing_runs_executing": ep})));
                 }
             }
         }
         let round = |x: f64| if x == f64::MAX { json!("max") } else { json!((x * 10000.0).round() / 10000.0) };
         sites.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
         let mut functions: Vec<(f64, Value)> = by_fn.into_iter()
-            .map(|(f, (sc, id, line))| (sc, json!({"symbol": f, "score": round(sc), "most_suspicious_site": id, "line": line})))
+            .map(|(f, (sc, id, line))| (sc, json!({"symbol": f, "score": round(sc), "most_suspicious_site": id, "line": crate::known(line)})))
             .collect();
         functions.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
         let total = sites.len();
