@@ -18,7 +18,8 @@ const MAX_OUTPUT: usize = 16 * 1024 * 1024;
 const LINK_DEADLINE: Duration = Duration::from_secs(60);
 /// NativeAOT compiles the .NET runtime code the guest uses as well.
 const PUBLISH_DEADLINE: Duration = Duration::from_secs(600);
-const RUN_DEADLINE: Duration = Duration::from_secs(15);
+/// macOS can take many seconds to check a program before its first run.
+const RUN_DEADLINE: Duration = Duration::from_secs(60);
 
 struct Finished {
     status: ExitStatus,
