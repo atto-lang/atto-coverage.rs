@@ -33,9 +33,19 @@ Separate databases have separate snapshots; a join is not an atomic cross-databa
 | README commands | The fixture smoke test (`import-map`, `run`, `summary`, `gate`), `aql` and `query` were executed as written. On `full.wasm`, 13/13 sites are hit and the gate passes with `g8_certified: false`. |
 | Hosted CI | atto-lang Actions are billing-blocked (zero-step jobs are NOT_EXECUTED). An earlier head ran on a parentless tree mirror (memebank/atto-ci run 46285611331, no secrets): 9/9. |
 
-**The compiler side lives in atto-source.rs and is not merged yet.** `attoc --coverage=full --coverage-map MAP.json [--index FACTS]` is atto-lang/atto-source.rs#897 (based on the main repair, #2295). It inserts saturating i64 counters (`__atto_cov_<n>`) into the typed IR and emits the v1 map, with `static_manifest_sha256` set when `--index` is passed in the same compile. It covers synchronous and actor programs, including strings, heap values, host output and throw/raise/trap/catch/defer/recover/finally; programs with generators or tasks are refused with `E_COVERAGE_UNSUPPORTED`. `atto-coverage run` supplies the `print_*` and actor host calls, runs one Wasm instance per actor, adds their counters up, and refuses any guest that imports another one, which today means programs using shared state containers.
-- Without the flag, all 394 accepted fixtures are byte-identical to that compiler's main.
-- Instrumented, 359/359 executable fixtures give the same return value, stdout and `panic_code` as plain builds.
+**Three compilers can produce coverage maps.** All three number sites the same way, so the same source gets the same site keys.
+
+| Compiler | How it counts | Recording runs |
+| --- | --- | --- |
+| atto-source.rs (#897) | Counters compiled into the Wasm guest | `atto-coverage run` and `run-source` |
+| atto-source.cranelift (#1206) | Counters compiled into the native object; closed int/bool programs only | No runner here yet: link the object, read `atto_cov_counters_v1` and use `import-run` |
+| atto-source.java (#3956) | In the evaluator only, so it says nothing about AOT output | The compiler writes the run file; use `import-run` |
+
+atto-source.llvm and atto-source.net do not produce coverage yet.
+
+In atto-source.rs, `attoc --coverage=full --coverage-map MAP.json [--index FACTS]` inserts saturating i64 counters (`__atto_cov_<n>`) into the typed IR and emits the v1 map, with `static_manifest_sha256` set when `--index` is passed in the same compile. It covers synchronous and actor programs, including strings, heap values, host output and throw/raise/trap/catch/defer/recover/finally; programs with generators, tasks or a specialized emitter are refused with `E_COVERAGE_UNSUPPORTED`. `atto-coverage run` supplies the `print_*` and actor host calls, runs one Wasm instance per actor, adds their counters up, and refuses any guest that imports another one, which today means programs using shared state containers.
+- Without the flag, output is byte-identical to that compiler's main for all 1,589 `.atto` files in its repo (2026-12-31).
+- 514 of the 634 files that compile also compile with coverage. The 480 that a script can run give the same return value, output and `panic_code` as plain builds.
 - `tests/fixtures/*.wasm` and `*.map.json` here are its output.
 
 **Reference tooling language.** `tools/*.py` and parts of `formal/` are Python and Node reference models. Under the organization's Rust-first tooling rule they are migration debt to port to Rust, not precedent.
@@ -84,7 +94,7 @@ atto-coverage qualify-semantic "$DB" policy.json
 atto-coverage mcp "$DB"
 ```
 
-For an explicit single-source Rust/Wasm compile-and-run pilot (requires the compiler from #897 and Node.js):
+For an explicit single-source Rust/Wasm compile-and-run pilot (requires attoc from atto-source.rs `main` and Node.js):
 
 ```sh
 atto coverage run-source "$DB" src/main.atto --compiler /path/to/attoc --unit src/main.atto --test-id main
