@@ -72,6 +72,27 @@ fn failing_guests_keep_the_hits_before_the_failure() {
 }
 
 #[test]
+fn nominal_objects_start_at_their_own_entry_point() {
+    let dir = scratch("nominal");
+    let (source, object) = (dir.join("g.c"), dir.join("g.o"));
+    // As from Cranelift: the status is returned and the result written.
+    std::fs::write(&source, "#include <stdint.h>\nint64_t atto_cov_counters_v1[2]; int32_t helper(void);\n\
+        int32_t oreslang_nominal_entry_v1(int64_t *out) { atto_cov_counters_v1[1] = 4; *out = 9; return helper(); }\n").unwrap();
+    assert!(Command::new("cc").arg("-c").arg(&source).arg("-o").arg(&object).status().unwrap().success());
+    let mut map = map("atto-source.cranelift", &object, 2);
+    map.build.target = "aarch64-nominal-object".into();
+    for (status, ret, trap) in [(0, Some("9"), None), (1, None, Some("guest status 1"))] {
+        // The runtime a guest calls comes from --link.
+        let runtime = dir.join("runtime.c");
+        std::fs::write(&runtime, format!("int helper(void) {{ return {status}; }}\n")).unwrap();
+        let o = native::execute(&map, &object, "nominal", &Tools { link: &[runtime], ..CC }).unwrap();
+        assert_eq!((o.run.hits.as_slice(), o.ret.as_deref(), o.trap.as_deref()), ([0, 4].as_slice(), ret, trap));
+    }
+    let unlinked = native::execute(&map, &object, "nominal", &CC);
+    assert!(unlinked.err().unwrap().to_string().contains("cannot link"));
+}
+
+#[test]
 fn a_saturated_counter_makes_the_run_incomplete() {
     let o = run("full", "c[0]=4294967295;c[1]=4294967296;return 0;").unwrap();
     assert_eq!(o.run.hits, [u32::MAX, u32::MAX, 0]);

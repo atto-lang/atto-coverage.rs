@@ -38,7 +38,7 @@ Separate databases have separate snapshots; a join is not an atomic cross-databa
 | Compiler | How it counts | Recording runs |
 | --- | --- | --- |
 | atto-source.rs (#897) | Counters compiled into the Wasm guest | `atto-coverage run` and `run-source` |
-| atto-source.cranelift (#1206) | Counters compiled into the native object; closed int/bool programs only | `atto-coverage run-native` |
+| atto-source.cranelift (#1206, #1239) | Counters compiled into the native object; closed int/bool programs, and one-file nominal programs with classes, enums, options, loops and `match` | `atto-coverage run-native`; nominal programs also need `--link` for the native runtime |
 | atto-source.llvm (#2682) | Counters compiled into the host IR; one source of plain functions, with loops, strings and arrays | `atto-coverage run-native` |
 | atto-source.net (#1361) | Counters compiled into the CIL of `compile-structured`; one source of plain functions, with branches and loops | `atto-coverage run-native`, which publishes it with NativeAOT |
 | atto-source.java (#3956) | In the evaluator only, so it says nothing about AOT output | The compiler writes the run file; use `import-run` |
@@ -122,6 +122,15 @@ For a native guest from atto-source.llvm (IR) or atto-source.cranelift (object):
 
 ```sh
 atto-coverage run-native "$DB" map.json guest.ll --test-id TEST_ID [--cc clang] [--link RUNTIME.o]...
+```
+
+A nominal object from atto-source.cranelift (`emit-coverage-nominal-object-v1`) calls the native runtime of atto-source.llvm. Compile its three C files once and link them:
+
+```sh
+SRC=atto-source.llvm/src/main/cpp
+for f in NativeRecordRegion NativeIntArrayRegion NativeStringRegion; do cc -O2 -I "$SRC" -c "$SRC/oreslang/runtime/$f.c" -o "$f.o"; done
+atto-coverage run-native "$DB" map.json guest.o --test-id TEST_ID \
+  --link NativeRecordRegion.o --link NativeIntArrayRegion.o --link NativeStringRegion.o
 ```
 
 For a guest from atto-source.net (`oresnet compile-coverage-v1`), name the coverage host in a checkout of that repository:

@@ -65,11 +65,17 @@ __attribute__((constructor)) static void start(void) {
     atexit(at_exit);
 }
 
-#ifdef ATTO_COVERAGE_SCALAR_ENTRY
-/* Cranelift scalar objects have no main: call their one entry point. */
+/* Cranelift objects have no main: call their one entry point. */
+#if defined ATTO_COVERAGE_SCALAR_ENTRY
 extern int32_t oreslang_scalar_entry(int64_t, int64_t, int64_t, int64_t, int64_t *);
+#define ENTRY oreslang_scalar_entry(0, 0, 0, 0, &entry_result)
+#elif defined ATTO_COVERAGE_NOMINAL_ENTRY
+extern int32_t oreslang_nominal_entry_v1(int64_t *);
+#define ENTRY oreslang_nominal_entry_v1(&entry_result)
+#endif
+#ifdef ENTRY
 int main(void) {
-    entry_status = oreslang_scalar_entry(0, 0, 0, 0, &entry_result);
+    entry_status = ENTRY;
     return entry_status != 0;
 }
 #endif
