@@ -1,10 +1,12 @@
 //! `run-native` on objects compiled here in the shape atto-source.cranelift
 //! emits, and (opt in) on the output of the real native compilers.
 #![cfg(unix)]
-use atto_coverage::{exec, native, Map, Run, Store};
+use atto_coverage::{exec, native, native::Tools, Map, Run, Store};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+const CC: Tools = Tools { cc: "cc", link: &[], net_host: None };
 
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("atto-run-native-{}-{name}", std::process::id()));
@@ -39,17 +41,17 @@ fn guest(name: &str, body: &str) -> (PathBuf, Map) {
 
 fn run(name: &str, body: &str) -> atto_coverage::Result<exec::ExecOutcome> {
     let (object, map) = guest(name, body);
-    native::execute(&map, &object, name, "cc", &[])
+    native::execute(&map, &object, name, &CC)
 }
 
 #[test]
 fn a_finished_guest_is_recorded_with_its_result_and_output() {
     let (object, map) = guest("ok", "c[0]=2;c[2]=1;puts(\"hi\");*out=-7;return 0;");
-    let o = native::execute(&map, &object, "ok", "cc", &[]).unwrap();
+    let o = native::execute(&map, &object, "ok", &CC).unwrap();
     assert_eq!((o.run.hits.as_slice(), o.run.passed, o.run.complete), ([2, 0, 1].as_slice(), true, true));
     assert_eq!((o.ret.as_deref(), o.stdout.as_str(), o.trap), (Some("-7"), "hi\n", None));
     let db = object.with_file_name("t.sqlite");
-    let receipt = exec::record(&db, &map, native::execute(&map, &object, "again", "cc", &[]).unwrap()).unwrap();
+    let receipt = exec::record(&db, &map, native::execute(&map, &object, "again", &CC).unwrap()).unwrap();
     assert_eq!((&receipt["sites_hit"], &receipt["sites"], &receipt["passed"]), (&2.into(), &3.into(), &true.into()));
     assert_eq!(Store::read_only(&db).unwrap().summary(&map.id().unwrap()).unwrap()["runs"], 1);
 }
@@ -82,11 +84,15 @@ fn no_run_without_trustworthy_evidence() {
     assert!(refused(run("vanish", "c[0]=1;_exit(0);")).contains("no receipt"));
     assert!(refused(run("killed", "kill(getpid(),9);return 0;".replace("kill(", "extern int kill(int,int);kill(").as_str())).contains("no receipt"));
     let (object, mut map) = guest("identity", "return 0;");
-    let link = |map: &Map| native::execute(map, &object, "t", "cc", &[]);
-    assert!(refused(native::execute(&map, &object, "bad id\n", "cc", &[])).contains("test ID"));
-    assert!(refused(native::execute(&map, &object, "t", "/no/such/cc", &[])).contains("cannot start"));
+    let link = |map: &Map| native::execute(map, &object, "t", &CC);
+    assert!(refused(native::execute(&map, &object, "bad id\n", &CC)).contains("test ID"));
+    assert!(refused(native::execute(&map, &object, "t", &Tools { cc: "/no/such/cc", ..CC })).contains("cannot start"));
     map.build.backend = "atto-source.java".into();
     assert!(refused(link(&map)).contains("does not support"));
+    map.build.backend = "atto-source.net".into();
+    assert!(refused(link(&map)).contains("needs --net-host"));
+    let missing = native::execute(&map, &object, "t", &Tools { net_host: Some(Path::new("/no/such/host")), ..CC });
+    assert!(missing.is_err());
     map.build.backend = "atto-source.cranelift".into();
     map.build.artifact_sha256 = "1".repeat(64);
     assert!(refused(link(&map)).contains("artifact mismatch"));
@@ -96,30 +102,39 @@ fn no_run_without_trustworthy_evidence() {
 
 const SOURCE: &str = "fnc pick(int a): int {\n  if a > 3 { return 5; }\n  return 2;\n}\npub fnc main(): int {\n  return pick(1) + pick(9) + pick(8);\n}\n";
 
-/// Runs one real compiler's output and returns `key -> hits`.
-fn real(name: &str, compiler: &str, args: &[&str]) -> Vec<(String, u32)> {
+/// Runs one real compiler's output and returns `key -> hits`. The artifact is
+/// `OresGenerated.dll` if the compiler wrote it, otherwise its standard output.
+fn real(name: &str, compiler: &str, args: &[&str], tools: &Tools) -> Vec<(String, u32)> {
     let dir = scratch(name);
     std::fs::write(dir.join("p.atto"), SOURCE).unwrap();
     let compiled = Command::new(compiler).current_dir(&dir).args(args).output().unwrap();
     assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
-    let artifact = dir.join("artifact");
-    std::fs::write(&artifact, &compiled.stdout).unwrap();
+    let artifact = dir.join("OresGenerated.dll");
+    if !artifact.exists() {
+        std::fs::write(&artifact, &compiled.stdout).unwrap();
+    }
     let map: Map = serde_json::from_slice(&std::fs::read(dir.join("map.json")).unwrap()).unwrap();
-    let cc = std::env::var("ATTO_COVERAGE_CC").unwrap_or_else(|_| "cc".into());
-    let Run { hits, passed, .. } = native::execute(&map, &artifact, name, &cc, &[]).unwrap().run;
+    let Run { hits, passed, .. } = native::execute(&map, &artifact, name, tools).unwrap().run;
     assert!(passed);
     map.sites.iter().map(|s| s.semantic_id.clone()).zip(hits).collect()
 }
 
-/// Opt in with ATTO_COVERAGE_TEST_LLVMC, ATTO_COVERAGE_TEST_CRANELIFT and a
-/// clang that reads the LLVM compiler's IR in ATTO_COVERAGE_CC.
+/// Opt in with ATTO_COVERAGE_TEST_LLVMC, ATTO_COVERAGE_TEST_CRANELIFT, a
+/// checkout of atto-source.net in ATTO_COVERAGE_TEST_NET, and a clang that
+/// reads the LLVM compiler's IR in ATTO_COVERAGE_CC.
 #[test]
 #[ignore = "needs the native compilers"]
-fn llvm_and_cranelift_report_the_same_hits() {
+fn the_native_compilers_report_the_same_hits() {
     let var = |name| std::env::var(name).unwrap_or_else(|_| panic!("set {name}"));
-    let llvm = real("llvm", &var("ATTO_COVERAGE_TEST_LLVMC"), &["--coverage-ir-v1", "p.atto", "p.atto", "map.json"]);
-    let cranelift = real("cranelift", &var("ATTO_COVERAGE_TEST_CRANELIFT"), &["emit-coverage-object-v1", "p.atto", "p.atto", "map.json"]);
+    let (cc, net) = (var("ATTO_COVERAGE_CC"), PathBuf::from(var("ATTO_COVERAGE_TEST_NET")));
+    let (compiler, host) = (net.join("compiler/Ores.Net.Compiler"), net.join("host/Atto.CoverageNativeHost"));
+    let tools = Tools { cc: &cc, net_host: Some(&host), ..CC };
+    let llvm = real("llvm", &var("ATTO_COVERAGE_TEST_LLVMC"), &["--coverage-ir-v1", "p.atto", "p.atto", "map.json"], &tools);
+    let cranelift = real("cranelift", &var("ATTO_COVERAGE_TEST_CRANELIFT"), &["emit-coverage-object-v1", "p.atto", "p.atto", "map.json"], &tools);
+    let net = real("net", "dotnet", &["run", "--project", compiler.to_str().unwrap(), "-c", "Release", "--",
+        "compile-coverage-v1", "p.atto", "p.atto", "--map", "map.json", "--out", "OresGenerated.dll"], &tools);
     assert_eq!(llvm, cranelift);
+    assert_eq!(llvm, net);
     assert!(llvm.contains(&("p.atto::pick/1/g0".into(), 2)), "{llvm:?}");
     assert!(llvm.contains(&("p.atto::pick/1".into(), 3)), "{llvm:?}");
 }

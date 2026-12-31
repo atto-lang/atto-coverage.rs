@@ -21,14 +21,14 @@ fn load<T: serde::de::DeserializeOwned>(path: &str) -> Result<T> {
 fn arg<'a>(a: &'a [String], i: usize) -> Result<&'a str> {
     a.get(i).map(String::as_str).ok_or_else(|| "missing argument".into())
 }
-const RUN_NATIVE_USAGE: &str = "usage: atto coverage run-native DB MAP_JSON ARTIFACT [--test-id ID] [--cc PATH] [--link FILE]...";
+const RUN_NATIVE_USAGE: &str = "usage: atto coverage run-native DB MAP_JSON ARTIFACT [--test-id ID] [--cc PATH] [--link FILE]... [--net-host DIR]";
 fn run() -> Result<()> {
     let a: Vec<String> = std::env::args().skip(1).collect();
     if a.is_empty() {
         return Err("atto coverage: automatic instrumented build/test workflow is not implemented yet; use atto coverage --help for evidence commands".into());
     }
     if a.len()==1 && matches!(a[0].as_str(),"--help"|"-h"|"help") {
-        println!("atto coverage\n  function-inventory GUEST.wasm\n  import-map DB MAP_JSON\n  import-run DB RUN_JSON\n  import-bound-run DB RECEIPT_JSON\n  review-bound-receipts DB POLICY_JSON\n  qualify-bound-semantic DB POLICY_JSON\n  closed-policy MAP_JSON SUITE_JSON SUITE_SHA256\n  run-closed-contract DB MAP_JSON GUEST.wasm SUITE_JSON SUITE_SHA256 TEST_ID [NODE]\n  list-maps DB\n  summary DB MAP_ID\n  gate DB MAP_ID\n  qualify DB POLICY_JSON\n  qualify-semantic DB POLICY_JSON\n  plan-probes INVENTORY_JSON\n  verify-map INVENTORY_JSON MAP_JSON\n  aql DB QUERY\n  pr prioritize DB REQUEST_JSON\n  pr qualify-candidate DB REQUEST_JSON\n  pr delta DB BASE_MAP HEAD_MAP BASE_TREE HEAD_TREE BASE_MANIFEST HEAD_MANIFEST\n  mcp DB\n  run DB MAP_JSON GUEST.wasm [--test-id ID] [--node PATH]\n  run-source DB SOURCE --compiler PATH --unit LOGICAL.atto --test-id ID\n  serve [--db PATH] [--port PORT]\n  studio\n  query DB AQL\n  localize DB MAP_ID [ochiai|tarantula|dstar]\nAutomatic build/test workflow pending compiler integration.");
+        println!("atto coverage\n  function-inventory GUEST.wasm\n  import-map DB MAP_JSON\n  import-run DB RUN_JSON\n  import-bound-run DB RECEIPT_JSON\n  review-bound-receipts DB POLICY_JSON\n  qualify-bound-semantic DB POLICY_JSON\n  closed-policy MAP_JSON SUITE_JSON SUITE_SHA256\n  run-closed-contract DB MAP_JSON GUEST.wasm SUITE_JSON SUITE_SHA256 TEST_ID [NODE]\n  list-maps DB\n  summary DB MAP_ID\n  gate DB MAP_ID\n  qualify DB POLICY_JSON\n  qualify-semantic DB POLICY_JSON\n  plan-probes INVENTORY_JSON\n  verify-map INVENTORY_JSON MAP_JSON\n  aql DB QUERY\n  pr prioritize DB REQUEST_JSON\n  pr qualify-candidate DB REQUEST_JSON\n  pr delta DB BASE_MAP HEAD_MAP BASE_TREE HEAD_TREE BASE_MANIFEST HEAD_MANIFEST\n  mcp DB\n  run DB MAP_JSON GUEST.wasm [--test-id ID] [--node PATH]\n  run-native DB MAP_JSON ARTIFACT [--test-id ID] [--cc PATH] [--link FILE]... [--net-host DIR]\n  run-source DB SOURCE --compiler PATH --unit LOGICAL.atto --test-id ID\n  serve [--db PATH] [--port PORT]\n  studio\n  query DB AQL\n  localize DB MAP_ID [ochiai|tarantula|dstar]\nAutomatic build/test workflow pending compiler integration.");
         return Ok(());
     }
     let cmd=arg(&a,0)?;
@@ -171,17 +171,20 @@ fn run() -> Result<()> {
             let mut test_id = artifact.file_stem().and_then(|s| s.to_str()).unwrap_or("guest").to_string();
             let mut cc = std::env::var("ATTO_COVERAGE_CC").unwrap_or_else(|_| "cc".into());
             let mut link = Vec::new();
+            let mut net_host = None;
             for option in a[4..].chunks(2) {
                 match option {
                     [name, v] if name == "--test-id" => test_id = v.clone(),
                     [name, v] if name == "--cc" => cc = v.clone(),
                     // Absolute, so that a file name can never read as a linker option.
                     [name, v] if name == "--link" => link.push(std::fs::canonicalize(v)?),
+                    [name, v] if name == "--net-host" => net_host = Some(Path::new(v)),
                     _ => return Err(RUN_NATIVE_USAGE.into()),
                 }
             }
             let map = load::<Map>(arg(&a,2)?)?;
-            let outcome = atto_coverage::native::execute(&map, artifact, &test_id, &cc, &link)?;
+            let tools = atto_coverage::native::Tools { cc: &cc, link: &link, net_host };
+            let outcome = atto_coverage::native::execute(&map, artifact, &test_id, &tools)?;
             println!("{}", atto_coverage::exec::record(db, &map, outcome)?);
         }
         ("run-native",_) => return Err(RUN_NATIVE_USAGE.into()),

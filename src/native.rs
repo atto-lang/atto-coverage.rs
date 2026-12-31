@@ -1,7 +1,8 @@
-//! `atto coverage run-native DB MAP ARTIFACT [--link FILE]...`
+//! `atto coverage run-native DB MAP ARTIFACT [--link FILE]... [--net-host DIR]`
 //!
-//! Links one ahead-of-time compiled guest with a small C host, runs it once
-//! and records its counters. Nothing is recorded when the artifact is not the
+//! Links one ahead-of-time compiled guest with a small C host (or, for
+//! atto-source.net, publishes it with NativeAOT), runs it once and records its
+//! counters. Nothing is recorded when the artifact is not the
 //! one the map describes, linking fails, the guest runs out of time or output,
 //! or it ends without writing its receipt.
 use crate::exec::{bounded_read, hex, read_limit, ExecOutcome, PrivateDir};
@@ -15,6 +16,8 @@ const HOST: &str = include_str!("../runner/native-host.c");
 const MAX_ARTIFACT: usize = 128 * 1024 * 1024;
 const MAX_OUTPUT: usize = 16 * 1024 * 1024;
 const LINK_DEADLINE: Duration = Duration::from_secs(60);
+/// NativeAOT compiles the .NET runtime code the guest uses as well.
+const PUBLISH_DEADLINE: Duration = Duration::from_secs(600);
 const RUN_DEADLINE: Duration = Duration::from_secs(15);
 
 struct Finished {
@@ -80,14 +83,54 @@ fn fatal_signal(status: &ExitStatus) -> Option<i32> {
     return None;
 }
 
-pub fn execute(map: &Map, artifact: &Path, test_id: &str, cc: &str, link: &[PathBuf]) -> Result<ExecOutcome> {
+/// What turns an artifact into a program.
+pub struct Tools<'a> {
+    /// C compiler for LLVM IR and Cranelift objects.
+    pub cc: &'a str,
+    /// Extra files for that compiler.
+    pub link: &'a [PathBuf],
+    /// `host/Atto.CoverageNativeHost` in a checkout of atto-source.net.
+    pub net_host: Option<&'a Path>,
+}
+
+fn link(tools: &Tools, dir: &Path, guest: &Path, scalar_entry: bool, sites: usize) -> Result<(Command, PathBuf)> {
+    let (host, program) = (dir.join("host.c"), dir.join("guest"));
+    std::fs::write(&host, HOST)?;
+    let mut linker = Command::new(tools.cc);
+    linker.arg("-O1").arg(format!("-DATTO_COVERAGE_SITES={sites}"));
+    if scalar_entry {
+        linker.arg("-DATTO_COVERAGE_SCALAR_ENTRY");
+    }
+    linker.arg(&host).arg(guest).args(tools.link).arg("-o").arg(&program).arg("-pthread").arg("-lm");
+    Ok((linker, program))
+}
+
+fn publish(tools: &Tools, dir: &Path, guest: &Path) -> Result<(Command, PathBuf)> {
+    let host = tools.net_host.ok_or("a map from atto-source.net needs --net-host DIR, its host/Atto.CoverageNativeHost")?;
+    let project = std::fs::canonicalize(host)?.join("Atto.CoverageNativeHost.csproj");
+    let os = match std::env::consts::OS { "macos" => "osx", "windows" => "win", other => other };
+    let arch = match std::env::consts::ARCH { "aarch64" => "arm64", "x86_64" => "x64", other => other };
+    let out = dir.join("out");
+    let mut dotnet = Command::new("dotnet");
+    // dotnet looks for the checkout's SDK version (global.json) from here.
+    dotnet.current_dir(host).arg("publish").arg(&project).args(["-c", "Release", "-r"]).arg(format!("{os}-{arch}"))
+        .arg("-p:PublishAot=true").arg(format!("-p:GeneratedAssembly={}", guest.display()))
+        // Build files stay in the private folder, and no build server outlives the publish.
+        .arg("--artifacts-path").arg(dir.join("build")).arg("--disable-build-servers")
+        .arg("-o").arg(&out).args(["-v", "quiet", "--nologo"]);
+    Ok((dotnet, out.join(format!("atto-coverage-guest{}", std::env::consts::EXE_SUFFIX))))
+}
+
+pub fn execute(map: &Map, artifact: &Path, test_id: &str, tools: &Tools) -> Result<ExecOutcome> {
     if !crate::valid_id(test_id) || test_id.len() > 472 {
         return Err("invalid or oversized test ID".into());
     }
     map.validate()?;
+    // Whether the entry point reports its status and its result separately.
     let (name, scalar_entry) = match map.build.backend.as_str() {
         "atto-source.llvm" => ("guest.ll", false),
         "atto-source.cranelift" => ("guest.o", true),
+        "atto-source.net" => ("OresGenerated.dll", true),
         other => return Err(format!("run-native does not support maps from {other}").into()),
     };
     let bytes = read_limit(artifact, MAX_ARTIFACT)?;
@@ -98,24 +141,25 @@ pub fn execute(map: &Map, artifact: &Path, test_id: &str, cc: &str, link: &[Path
     let map_id = map.id()?;
     let dir = PrivateDir::create("atto-coverage-native")?;
     let dir = dir.path();
-    let (host, guest, program, out) = (dir.join("host.c"), dir.join(name), dir.join("guest"), dir.join("receipt"));
-    std::fs::write(&host, HOST)?;
+    let (guest, out) = (dir.join(name), dir.join("receipt"));
     std::fs::write(&guest, &bytes)?;
-    let mut linker = Command::new(cc);
-    linker.arg("-O1").arg(format!("-DATTO_COVERAGE_SITES={}", map.sites.len()));
-    if scalar_entry {
-        linker.arg("-DATTO_COVERAGE_SCALAR_ENTRY");
-    }
-    linker.arg(&host).arg(&guest).args(link).arg("-o").arg(&program).arg("-pthread").arg("-lm");
-    let linked = finish(linker, LINK_DEADLINE, "the linker")?;
+    let net = name == "OresGenerated.dll";
+    let ((linker, program), limit, what) = if net {
+        (publish(tools, dir, &guest)?, PUBLISH_DEADLINE, "dotnet publish")
+    } else {
+        (link(tools, dir, &guest, scalar_entry, map.sites.len())?, LINK_DEADLINE, "the linker")
+    };
+    let linked = finish(linker, limit, what)?;
     if !linked.status.success() {
-        let why: String = String::from_utf8_lossy(&linked.stderr).chars().take(2000).collect();
+        // dotnet reports its errors on standard output.
+        let why = if net { &linked.stdout } else { &linked.stderr };
+        let why: String = String::from_utf8_lossy(why).chars().take(2000).collect();
         return Err(format!("cannot link the guest; no evidence recorded:\n{why}").into());
     }
     let mut run = Command::new(&program);
-    run.current_dir(dir).env("ATTO_COVERAGE_RECEIPT", &out);
+    run.current_dir(dir).env("ATTO_COVERAGE_RECEIPT", &out).env("ATTO_COVERAGE_SITES", map.sites.len().to_string());
     let done = finish(run, RUN_DEADLINE, "the guest")?;
-    // The host creates the file at start and fills it only when the guest ends.
+    // The host fills the file only when the guest ends.
     let raw = read_limit(&out, 8 * (5 + map.sites.len())).unwrap_or_default();
     if raw.is_empty() {
         return Err(format!("the guest left no receipt ({}); no evidence recorded", done.status).into());
@@ -124,6 +168,9 @@ pub fn execute(map: &Map, artifact: &Path, test_id: &str, cc: &str, link: &[Path
     // The receipt is written just before the process ends: both must agree.
     if fatal_signal(&done.status).unwrap_or(0) as u64 != got.signal {
         return Err(format!("the guest ended with {} after writing its receipt; no evidence recorded", done.status).into());
+    }
+    if net && done.status.code().map(i64::from) != Some(got.entry_status) {
+        return Err(format!("the guest ended with {} but its receipt says {}; no evidence recorded", done.status, got.entry_status).into());
     }
     let trap = if got.signal != 0 { Some(format!("signal {}", got.signal)) }
         else if scalar_entry && got.entry_status != 0 { Some(format!("guest status {}", got.entry_status)) }
