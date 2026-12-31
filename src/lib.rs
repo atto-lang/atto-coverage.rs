@@ -4,6 +4,7 @@ pub mod qualification;
 pub mod inventory;
 pub mod feature_observation;
 pub mod exec;
+pub mod native;
 pub mod function_inventory;
 pub mod pr;
 pub mod localize;
@@ -100,6 +101,23 @@ pub struct Run {
     /// Producer-reported assertions, tied to this exact test and hit site.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub assertions: Vec<Assertion>,
+}
+impl Run {
+    /// One run as a runner saw it. Assertions are never inferred from hits.
+    pub(crate) fn observed(map_id: String, test_id: &str, hits: Vec<u32>, passed: bool, saturated: bool) -> Self {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        Self {
+            version: VERSION,
+            run_id: format!("{test_id}@{nanos}"),
+            map_id,
+            test_id: test_id.to_string(),
+            complete: !saturated,
+            passed,
+            lost_events: u64::from(saturated),
+            hits,
+            assertions: Vec::new(),
+        }
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
