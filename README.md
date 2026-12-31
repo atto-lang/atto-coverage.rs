@@ -33,16 +33,15 @@ Separate databases have separate snapshots; a join is not an atomic cross-databa
 | README commands | The fixture smoke test (`import-map`, `run`, `summary`, `gate`), `aql` and `query` were executed as written. On `full.wasm`, 13/13 sites are hit and the gate passes with `g8_certified: false`. |
 | Hosted CI | atto-lang Actions are billing-blocked (zero-step jobs are NOT_EXECUTED). An earlier head ran on a parentless tree mirror (memebank/atto-ci run 46285611331, no secrets): 9/9. |
 
-**Four compilers can produce coverage maps.** All four number sites the same way, so the same source gets the same site keys.
+**Five compilers can produce coverage maps.** All five number sites the same way, so the same source gets the same site keys.
 
 | Compiler | How it counts | Recording runs |
 | --- | --- | --- |
 | atto-source.rs (#897) | Counters compiled into the Wasm guest | `atto-coverage run` and `run-source` |
 | atto-source.cranelift (#1206) | Counters compiled into the native object; closed int/bool programs only | `atto-coverage run-native` |
 | atto-source.llvm (#2682) | Counters compiled into the host IR; one source of plain functions, with loops, strings and arrays | `atto-coverage run-native` |
+| atto-source.net (#1361) | Counters compiled into the CIL of `compile-structured`; one source of plain functions, with branches and loops | `atto-coverage run-native`, which publishes it with NativeAOT |
 | atto-source.java (#3956) | In the evaluator only, so it says nothing about AOT output | The compiler writes the run file; use `import-run` |
-
-atto-source.net does not produce coverage yet.
 
 In atto-source.rs, `attoc --coverage=full --coverage-map MAP.json [--index FACTS]` inserts saturating i64 counters (`__atto_cov_<n>`) into the typed IR and emits the v1 map, with `static_manifest_sha256` set when `--index` is passed in the same compile. It covers synchronous and actor programs, including strings, heap values, host output and throw/raise/trap/catch/defer/recover/finally; programs with generators, tasks or a specialized emitter are refused with `E_COVERAGE_UNSUPPORTED`. `atto-coverage run` supplies the `print_*` and actor host calls, runs one Wasm instance per actor, adds their counters up, and refuses any guest that imports another one, which today means programs using shared state containers.
 - Without the flag, output is byte-identical to that compiler's main for all 1,589 `.atto` files in its repo (2026-12-31).
@@ -125,7 +124,15 @@ For a native guest from atto-source.llvm (IR) or atto-source.cranelift (object):
 atto-coverage run-native "$DB" map.json guest.ll --test-id TEST_ID [--cc clang] [--link RUNTIME.o]...
 ```
 
-The runner checks the artifact digest, links the artifact with a small C host, runs it once in a private temporary directory for at most 15 seconds, and reads the counters back after the guest exits or dies on a fatal signal. A trap, or a nonzero Cranelift status, is recorded as a failed run with the hits before it; an exit code alone is not a failure, because native `main` returns its result that way. A guest that is killed, calls `_exit`, or exceeds its time or output budget records nothing. `--cc` (or `ATTO_COVERAGE_CC`) must name a clang at least as new as the LLVM that wrote the IR. Guests are not sandboxed: run only trusted ones.
+For a guest from atto-source.net (`oresnet compile-coverage-v1`), name the coverage host in a checkout of that repository:
+
+```sh
+atto-coverage run-native "$DB" map.json OresGenerated.dll --test-id TEST_ID --net-host atto-source.net/host/Atto.CoverageNativeHost
+```
+
+This runs `dotnet publish` with NativeAOT, so it needs the .NET 10 SDK and a C toolchain, and may take up to 10 minutes. Build files stay in the private temporary directory. If the publish stops with `NU1903`, the installed SDK uses a NativeAOT compiler package with a known vulnerability: update the SDK.
+
+The runner checks the artifact digest, links the artifact with a small C host, runs it once in a private temporary directory for at most 15 seconds, and reads the counters back after the guest exits or dies on a fatal signal. A trap, or a nonzero Cranelift or .NET status, is recorded as a failed run with the hits before it; an exit code alone is not a failure, because native `main` returns its result that way. A guest that is killed, calls `_exit`, or exceeds its time or output budget records nothing. `--cc` (or `ATTO_COVERAGE_CC`) must name a clang at least as new as the LLVM that wrote the IR. Guests are not sandboxed: run only trusted ones.
 
 ### Guest counter runtime
 
