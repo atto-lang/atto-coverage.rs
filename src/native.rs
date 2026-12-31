@@ -18,7 +18,8 @@ const MAX_OUTPUT: usize = 16 * 1024 * 1024;
 const LINK_DEADLINE: Duration = Duration::from_secs(60);
 /// NativeAOT compiles the .NET runtime code the guest uses as well.
 const PUBLISH_DEADLINE: Duration = Duration::from_secs(600);
-const RUN_DEADLINE: Duration = Duration::from_secs(15);
+/// macOS can take many seconds to check a program before its first run.
+const RUN_DEADLINE: Duration = Duration::from_secs(60);
 
 struct Finished {
     status: ExitStatus,
@@ -93,13 +94,26 @@ pub struct Tools<'a> {
     pub net_host: Option<&'a Path>,
 }
 
-fn link(tools: &Tools, dir: &Path, guest: &Path, scalar_entry: bool, sites: usize) -> Result<(Command, PathBuf)> {
+/// How the C host starts a guest.
+#[derive(Clone, Copy, PartialEq)]
+enum Entry {
+    /// The guest has its own `main`, whose exit code is the result.
+    Main,
+    /// These report a status and a result separately.
+    Scalar,
+    Nominal,
+    Net,
+}
+
+fn link(tools: &Tools, dir: &Path, guest: &Path, entry: Entry, sites: usize) -> Result<(Command, PathBuf)> {
     let (host, program) = (dir.join("host.c"), dir.join("guest"));
     std::fs::write(&host, HOST)?;
     let mut linker = Command::new(tools.cc);
     linker.arg("-O1").arg(format!("-DATTO_COVERAGE_SITES={sites}"));
-    if scalar_entry {
-        linker.arg("-DATTO_COVERAGE_SCALAR_ENTRY");
+    match entry {
+        Entry::Scalar => { linker.arg("-DATTO_COVERAGE_SCALAR_ENTRY"); }
+        Entry::Nominal => { linker.arg("-DATTO_COVERAGE_NOMINAL_ENTRY"); }
+        Entry::Main | Entry::Net => {}
     }
     linker.arg(&host).arg(guest).args(tools.link).arg("-o").arg(&program).arg("-pthread").arg("-lm");
     Ok((linker, program))
@@ -126,11 +140,11 @@ pub fn execute(map: &Map, artifact: &Path, test_id: &str, tools: &Tools) -> Resu
         return Err("invalid or oversized test ID".into());
     }
     map.validate()?;
-    // Whether the entry point reports its status and its result separately.
-    let (name, scalar_entry) = match map.build.backend.as_str() {
-        "atto-source.llvm" => ("guest.ll", false),
-        "atto-source.cranelift" => ("guest.o", true),
-        "atto-source.net" => ("OresGenerated.dll", true),
+    let (name, entry) = match map.build.backend.as_str() {
+        "atto-source.llvm" => ("guest.ll", Entry::Main),
+        "atto-source.cranelift" if map.build.target.ends_with("-nominal-object") => ("guest.o", Entry::Nominal),
+        "atto-source.cranelift" => ("guest.o", Entry::Scalar),
+        "atto-source.net" => ("OresGenerated.dll", Entry::Net),
         other => return Err(format!("run-native does not support maps from {other}").into()),
     };
     let bytes = read_limit(artifact, MAX_ARTIFACT)?;
@@ -143,11 +157,12 @@ pub fn execute(map: &Map, artifact: &Path, test_id: &str, tools: &Tools) -> Resu
     let dir = dir.path();
     let (guest, out) = (dir.join(name), dir.join("receipt"));
     std::fs::write(&guest, &bytes)?;
-    let net = name == "OresGenerated.dll";
+    let net = entry == Entry::Net;
+    let has_status = entry != Entry::Main;
     let ((linker, program), limit, what) = if net {
         (publish(tools, dir, &guest)?, PUBLISH_DEADLINE, "dotnet publish")
     } else {
-        (link(tools, dir, &guest, scalar_entry, map.sites.len())?, LINK_DEADLINE, "the linker")
+        (link(tools, dir, &guest, entry, map.sites.len())?, LINK_DEADLINE, "the linker")
     };
     let linked = finish(linker, limit, what)?;
     if !linked.status.success() {
@@ -173,9 +188,9 @@ pub fn execute(map: &Map, artifact: &Path, test_id: &str, tools: &Tools) -> Resu
         return Err(format!("the guest ended with {} but its receipt says {}; no evidence recorded", done.status, got.entry_status).into());
     }
     let trap = if got.signal != 0 { Some(format!("signal {}", got.signal)) }
-        else if scalar_entry && got.entry_status != 0 { Some(format!("guest status {}", got.entry_status)) }
+        else if has_status && got.entry_status != 0 { Some(format!("guest status {}", got.entry_status)) }
         else { None };
-    let ret = match (&trap, scalar_entry) {
+    let ret = match (&trap, has_status) {
         (Some(_), _) => None,
         (None, true) => Some(got.entry_result.to_string()),
         (None, false) => done.status.code().map(|code| code.to_string()),
