@@ -21,6 +21,7 @@ fn load<T: serde::de::DeserializeOwned>(path: &str) -> Result<T> {
 fn arg<'a>(a: &'a [String], i: usize) -> Result<&'a str> {
     a.get(i).map(String::as_str).ok_or_else(|| "missing argument".into())
 }
+const RUN_NATIVE_USAGE: &str = "usage: atto coverage run-native DB MAP_JSON ARTIFACT [--test-id ID] [--cc PATH] [--link FILE]...";
 fn run() -> Result<()> {
     let a: Vec<String> = std::env::args().skip(1).collect();
     if a.is_empty() {
@@ -165,6 +166,25 @@ fn run() -> Result<()> {
             }
             println!("{}", atto_coverage::exec::run_and_record(db, &load::<Map>(arg(&a,2)?)?, Path::new(arg(&a,3)?), &test_id, &node)?);
         }
+        ("run-native",n) if n >= 4 => {
+            let artifact = Path::new(arg(&a,3)?);
+            let mut test_id = artifact.file_stem().and_then(|s| s.to_str()).unwrap_or("guest").to_string();
+            let mut cc = std::env::var("ATTO_COVERAGE_CC").unwrap_or_else(|_| "cc".into());
+            let mut link = Vec::new();
+            for option in a[4..].chunks(2) {
+                match option {
+                    [name, v] if name == "--test-id" => test_id = v.clone(),
+                    [name, v] if name == "--cc" => cc = v.clone(),
+                    // Absolute, so that a file name can never read as a linker option.
+                    [name, v] if name == "--link" => link.push(std::fs::canonicalize(v)?),
+                    _ => return Err(RUN_NATIVE_USAGE.into()),
+                }
+            }
+            let map = load::<Map>(arg(&a,2)?)?;
+            let outcome = atto_coverage::native::execute(&map, artifact, &test_id, &cc, &link)?;
+            println!("{}", atto_coverage::exec::record(db, &map, outcome)?);
+        }
+        ("run-native",_) => return Err(RUN_NATIVE_USAGE.into()),
         _ => return Err("usage: atto coverage {import-map|import-run|summary|gate|qualify|qualify-semantic} DB INPUT_OR_MAP_ID; atto coverage {mcp|list-maps} DB".into()),
     }
     Ok(())

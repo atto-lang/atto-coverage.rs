@@ -23,7 +23,7 @@ const RUNNER: &str = include_str!("../runner/run-wasm.mjs");
 
 pub struct ExecOutcome { pub run: Run, pub stdout: String, pub ret: Option<String>, pub trap: Option<String> }
 
-fn hex(bytes: &[u8]) -> String { format!("{:x}", Sha256::digest(bytes)) }
+pub(crate) fn hex(bytes: &[u8]) -> String { format!("{:x}", Sha256::digest(bytes)) }
 
 const MAX_RECEIPT: usize = 18 * 1024 * 1024 + 1;
 const MAX_DIAGNOSTIC: usize = 64 * 1024;
@@ -34,7 +34,7 @@ enum PipeEvent {
     Diagnostic(std::io::Result<Vec<u8>>),
 }
 
-fn bounded_read(pipe: impl Read, max: usize) -> std::io::Result<Vec<u8>> {
+pub(crate) fn bounded_read(pipe: impl Read, max: usize) -> std::io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     pipe.take((max + 1) as u64).read_to_end(&mut bytes)?;
     if bytes.len() > max {
@@ -163,37 +163,51 @@ fn execute_inner(map:&Map,wasm:&Path,test_id:&str,node:&str,inputs:Option<&[Stri
     let trap=match v.get("trap"){Some(Value::Null)=>None,Some(Value::String(s))=>Some(s.clone()),_=>return Err("invalid runner trap field".into())};
     let panic=v["panic"].as_i64().ok_or("invalid runner panic field")?;
     if !v["stdout"].is_string() || (trap.is_none()&&!v["ret"].is_string()){return Err("incomplete runner outcome".into());}
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-    let run = Run {
-        version: crate::VERSION,
-        run_id: format!("{test_id}@{nanos}"),
-        map_id,
-        test_id: test_id.to_string(),
-        complete: !saturated,
-        passed: trap.is_none() && panic == 0,
-        lost_events: if saturated { 1 } else { 0 },
-        hits,
-        assertions: Vec::new(), // No semantic assertions inferred from counter hits.
-    };
+    let run = Run::observed(map_id, test_id, hits, trap.is_none() && panic == 0, saturated);
     Ok(ExecOutcome { run, stdout: v["stdout"].as_str().unwrap_or("").to_string(), ret: v["ret"].as_str().map(str::to_string), trap })
 }
 
+
+pub(crate) fn read_limit(path: &Path, limit: usize) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?.take((limit + 1) as u64).read_to_end(&mut bytes)?;
+    if bytes.len() > limit { return Err("coverage build input exceeds budget".into()); }
+    Ok(bytes)
+}
+
+/// A new owner-only directory, removed on drop. Creation is atomic and never
+/// reuses existing files.
+pub(crate) struct PrivateDir(std::path::PathBuf);
+impl PrivateDir {
+    pub(crate) fn create(prefix: &str) -> Result<Self> {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
+        let dir = std::env::temp_dir().join(format!("{prefix}-{}-{nanos}-{next}", std::process::id()));
+        #[allow(unused_mut)]
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&dir)?;
+        let guard = Self(dir);
+        Ok(Self(std::fs::canonicalize(&guard.0).inspect(|_| std::mem::forget(guard))?))
+    }
+    pub(crate) fn path(&self) -> &Path { &self.0 }
+}
+impl Drop for PrivateDir { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
 
 /// Standalone single-source pilot. This is declared-map execution, NOT an
 /// independent inventory, trusted build attestation, or G8 qualification.
 pub fn compile_and_record(db: &Path, source: &Path, unit: &str, test_id: &str,
                           compiler: &Path, node: &str) -> Result<Value> {
     use std::fs;
-    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    use std::time::Duration;
     const MAX_SOURCE: usize = 8 * 1024 * 1024;
     const MAX_COMPILER: usize = 256 * 1024 * 1024;
     const MAX_MAP: usize = 128 * 1024 * 1024;
-    fn read_limit(path: &Path, limit: usize) -> Result<Vec<u8>> {
-        let mut bytes = Vec::new();
-        fs::File::open(path)?.take((limit + 1) as u64).read_to_end(&mut bytes)?;
-        if bytes.len() > limit { return Err("coverage build input exceeds budget".into()); }
-        Ok(bytes)
-    }
     fn valid_unit(s: &str) -> bool {
         !s.is_empty() && s.len() <= 256 && s.ends_with(".atto")
             && !s.contains('\\') && !s.contains(':') && !s.chars().any(char::is_control)
@@ -211,21 +225,10 @@ pub fn compile_and_record(db: &Path, source: &Path, unit: &str, test_id: &str,
     let source_bytes = read_limit(source, MAX_SOURCE)?;
     std::str::from_utf8(&source_bytes)?;
     let source_identity = format!("sha256:{}", hex(&source_bytes));
-    // Atomic create, no reuse of pre-existing output files. The caller must
-    // use a trusted local temp directory and an isolated execution environment.
-    let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-    let dir = std::env::temp_dir().join(format!("atto-coverage-build-{}-{nonce}", std::process::id()));
-    let mut builder = fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder.create(&dir)?;
-    struct Cleanup(std::path::PathBuf);
-    impl Drop for Cleanup { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
-    let _cleanup = Cleanup(dir.clone());
-    let dir = fs::canonicalize(dir)?;
+    // The caller must use a trusted local temp directory and an isolated
+    // execution environment.
+    let dir = PrivateDir::create("atto-coverage-build")?;
+    let dir = dir.path();
     let workspace = dir.join("workspace");
     fs::create_dir(&workspace)?;
     let snapshot = workspace.join(unit);
@@ -259,7 +262,11 @@ pub fn compile_and_record(db: &Path, source: &Path, unit: &str, test_id: &str,
 
 /// Import map + run into `db` and return a JSON receipt.
 pub fn run_and_record(db: &Path, map: &Map, wasm: &Path, test_id: &str, node: &str) -> Result<Value> {
-    let o = execute(map, wasm, test_id, node)?;
+    record(db, map, execute(map, wasm, test_id, node)?)
+}
+
+/// Import one executed run and its map into `db` and return a JSON receipt.
+pub fn record(db: &Path, map: &Map, o: ExecOutcome) -> Result<Value> {
     let mut store = Store::open(db)?;
     let map_id = store.import_map_and_run(map, &o.run)?;
     let summary = Store::read_only(db)?.summary(&map_id)?;
